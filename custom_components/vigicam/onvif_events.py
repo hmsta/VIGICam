@@ -358,21 +358,40 @@ class VIGIOnvifEvents:
             _LOGGER.debug("Unmapped ONVIF topic (add to TOPIC_KEYWORD_MAP if needed): %s", topic)
             return
 
-        # VIGI cameras use Is* boolean fields (IsMotion, IsTamper, IsPeople, etc.)
-        # Scan for the first Is* or Value field to determine active state.
-        active = True  # default to active if no recognisable field present
-        for key, val in data.items():
-            if key.startswith("Is") or key == "Value":
-                active = str(val).lower() in ("true", "1", "yes")
-                break
+        operation = event.get("operation")
+        if operation not in (None, "Initialized", "Changed", "Deleted"):
+            _LOGGER.debug("Ignoring unsupported property operation %s", operation)
+            return
+        active = None
+        if operation == "Deleted":
+            active = False
+        else:
+            for key, value in data.items():
+                if key.startswith("Is") or key in ("State", "LogicalState", "Value"):
+                    if value.strip().lower() in ("true", "1"):
+                        active = True
+                    elif value.strip().lower() in ("false", "0"):
+                        active = False
+                    if active is not None:
+                        break
+            if active is None:
+                if operation is not None:
+                    # A missing/unknown property value is not an active detection.
+                    _LOGGER.debug("Ignoring property without a boolean state: %s", event)
+                    return
+                active = True  # A stateless notification is a pulse.
 
-        # The ONVIF Source block identifies which detection zone fired.
-        # TP-Link cameras put this in a "Rule" SimpleItem (e.g. "Area1", "Line1").
         source = event.get("source", {})
-        area: str | None = source.get("Rule") or source.get("RuleName") or source.get("RuleRegionID")
-
+        key_items = event.get("key", {})
+        area = source.get("Rule") or source.get("RuleName") or source.get("RuleRegionID")
+        # Prefix spelling is not part of a topic's identity. Source and Key together
+        # identify independent properties (zones, video sources, tracked objects).
+        topic_path = "/".join(part.split(":")[-1] for part in topic.split("/"))
+        source_id = (topic_path, tuple(sorted(source.items())), tuple(sorted(key_items.items())))
         async_dispatcher_send(
             self._hass,
             SIGNAL_VIGICAM_EVENT.format(self._entry_id),
-            {"type": event_type, "active": active, "area": area},
+            {"type": event_type, "active": active, "area": area,
+             "source_id": source_id, "producer": "onvif",
+             "is_property": operation is not None, "operation": operation},
         )

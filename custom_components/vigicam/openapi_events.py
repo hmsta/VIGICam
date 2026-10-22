@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -79,6 +80,13 @@ class VIGIOpenAPIEventListener:
         self._entry_id = entry_id
         self._task: asyncio.Task | None = None
         self._msg_push_initialised = False
+        self._last_message: float | None = None
+
+    @property
+    def is_connected(self) -> bool:
+        return (self._task is not None and not self._task.done()
+                and self._last_message is not None
+                and time.monotonic() - self._last_message < _HEARTBEAT_TIMEOUT)
 
     async def async_start(self) -> None:
         self._task = self._hass.async_create_background_task(
@@ -106,8 +114,10 @@ class VIGIOpenAPIEventListener:
                 await self._connect_and_stream()
                 backoff = 5
             except asyncio.CancelledError:
+                self._last_message = None
                 return
             except Exception as exc:
+                self._last_message = None
                 _LOGGER.warning(
                     "OpenAPI event stream dropped for %s: %s — reconnecting in %ds",
                     self._openapi._ip, exc, backoff,
@@ -184,6 +194,9 @@ class VIGIOpenAPIEventListener:
                     self._openapi._ip, line[:120],
                 )
                 continue
+
+            if "Heartbeat" in data or "event_type" in data:
+                self._last_message = time.monotonic()
 
             if "Heartbeat" in data:
                 _LOGGER.debug("OpenAPI heartbeat from %s", self._openapi._ip)

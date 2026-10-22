@@ -4,14 +4,14 @@ Two kinds of binary sensor:
   - Coordinator-based: read from polling data (e.g. loop recording status)
   - Event-based: driven by ONVIF pull-point events (motion, person, vehicle, tamper)
 
-Event sensors auto-clear after AUTO_CLEAR_S seconds if the camera does not
-send an explicit "active=false" event. If ONVIF subscription fails at startup
-the sensors are still created but will remain Off until events arrive.
+Stateless event pulses auto-clear after AUTO_CLEAR_S seconds. ONVIF properties
+retain their reported state until changed or deleted. Event sensors are
+unavailable when their event transport is disconnected.
 """
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable
 
 from homeassistant.components.binary_sensor import (
@@ -28,7 +28,7 @@ from homeassistant.helpers.event import async_call_later
 
 from .const import CONF_FEATURE_DETECTION_EVENTS, DEFAULT_FEATURE_DETECTION_EVENTS, DOMAIN
 from .entity import VIGIEntity
-from .onvif_events import AUTO_CLEAR_S, SIGNAL_VIGICAM_EVENT
+from .onvif_events import AUTO_CLEAR_S, SIGNAL_VIGICAM_CONNECTION, SIGNAL_VIGICAM_EVENT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -222,6 +222,19 @@ class VIGICapabilityBinarySensor(VIGIEntity, BinarySensorEntity):
     def _unique_id_suffix(self) -> str:
         return self._desc.key
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._desc.key == "cap_onvif":
+            self.async_on_remove(async_dispatcher_connect(
+                self.hass,
+                SIGNAL_VIGICAM_CONNECTION.format(self._entry_data["entry_id"]),
+                self._handle_connection,
+            ))
+
+    @callback
+    def _handle_connection(self, _connected: bool) -> None:
+        self.async_write_ha_state()
+
     @property
     def is_on(self) -> bool:
         if self._desc.key == "cap_sd_card":
@@ -251,57 +264,98 @@ class VIGIBinarySensor(VIGIEntity, BinarySensorEntity):
 
 
 class VIGIEventBinarySensor(VIGIEntity, BinarySensorEntity):
-    """ONVIF-event-driven binary sensor (motion, person, vehicle, tamper).
-
-    State is set True on event arrival and auto-cleared after AUTO_CLEAR_S
-    seconds unless the camera sends an explicit active=false event first.
-    """
+    """Aggregate independent detection properties and expiring event pulses."""
 
     entity_description: VIGIBinarySensorDescription
 
     def __init__(self, coordinator, entry_data, description):
         super().__init__(coordinator, entry_data)
         self.entity_description = description
-        self._is_on = False
-        self._clear_cancel: Callable | None = None
-        self._unsub_dispatcher: Callable | None = None
+        self._is_on: bool | None = None
+        self._states: dict[tuple, bool] = {}
+        self._areas: dict[tuple, str] = {}
+        self._clear_cancels: dict[tuple, Callable] = {}
+        self._unsub_dispatchers: list[Callable] = []
         self._attr_extra_state_attributes: dict = {}
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self._unsub_dispatcher = async_dispatcher_connect(
-            self.hass,
-            SIGNAL_VIGICAM_EVENT.format(self._entry_data["entry_id"]),
-            self._handle_event,
-        )
+        entry_id = self._entry_data["entry_id"]
+        self._unsub_dispatchers = [
+            async_dispatcher_connect(self.hass, SIGNAL_VIGICAM_EVENT.format(entry_id), self._handle_event),
+            async_dispatcher_connect(self.hass, SIGNAL_VIGICAM_CONNECTION.format(entry_id), self._handle_connection),
+        ]
 
     async def async_will_remove_from_hass(self) -> None:
-        if self._unsub_dispatcher:
-            self._unsub_dispatcher()
-        if self._clear_cancel:
-            self._clear_cancel()
+        for unsubscribe in self._unsub_dispatchers:
+            unsubscribe()
+        for cancel in self._clear_cancels.values():
+            cancel()
+        self._unsub_dispatchers.clear()
+        self._clear_cancels.clear()
+        await super().async_will_remove_from_hass()
+
+    @property
+    def available(self) -> bool:
+        if not super().available:
+            return False
+        event_type = self.entity_description.event_type
+        key = "openapi_events" if event_type in {d.event_type for d in OPENAPI_BINARY_SENSORS} else "onvif_events"
+        listener = self._entry_data.get(key)
+        return listener is not None and listener.is_connected
+
+    @callback
+    def _handle_connection(self, connected: bool) -> None:
+        if not connected:
+            # A new subscription will send fresh Initialized properties. Never
+            # carry a possibly stale True/False value across a subscription gap.
+            for source_id in list(self._states):
+                if source_id[0] == "onvif":
+                    self._remove_source(source_id)
+            self._is_on = any(self._states.values()) if self._states else None
+            self._update_areas()
+        self.async_write_ha_state()
+
+    def _remove_source(self, source_id: tuple) -> None:
+        if cancel := self._clear_cancels.pop(source_id, None):
+            cancel()
+        self._states.pop(source_id, None)
+        self._areas.pop(source_id, None)
+
+    def _update_areas(self) -> None:
+        areas = sorted({area for key, area in self._areas.items() if self._states.get(key)})
+        self._attr_extra_state_attributes = {"detection_zones": areas}
+        if len(areas) == 1:
+            self._attr_extra_state_attributes["detection_zone"] = areas[0]
 
     @callback
     def _handle_event(self, event: dict) -> None:
         if event["type"] != self.entity_description.event_type:
             return
-        if self._clear_cancel:
-            self._clear_cancel()
-            self._clear_cancel = None
-        self._is_on = event["active"]
-        area = event.get("area")
-        if area:
-            self._attr_extra_state_attributes = {"detection_zone": area}
-        if self._is_on:
-            self._clear_cancel = async_call_later(
-                self.hass, AUTO_CLEAR_S, self._auto_clear
-            )
+        source_id = (event.get("producer", "openapi"), event.get("source_id", event.get("area")))
+        if cancel := self._clear_cancels.pop(source_id, None):
+            cancel()
+        if event.get("operation") == "Deleted":
+            self._remove_source(source_id)
+        else:
+            self._states[source_id] = event["active"]
+            if event.get("area"):
+                self._areas[source_id] = event["area"]
+            if event["active"] and not event.get("is_property", False):
+                self._clear_cancels[source_id] = async_call_later(
+                    self.hass, AUTO_CLEAR_S, lambda now: self._auto_clear(source_id),
+                )
+        self._is_on = any(self._states.values())
+        self._update_areas()
         self.async_write_ha_state()
 
     @callback
-    def _auto_clear(self, _now) -> None:
-        self._is_on = False
-        self._clear_cancel = None
+    def _auto_clear(self, source_id: tuple) -> None:
+        self._clear_cancels.pop(source_id, None)
+        self._states.pop(source_id, None)
+        self._areas.pop(source_id, None)
+        self._is_on = any(self._states.values())
+        self._update_areas()
         self.async_write_ha_state()
 
     @property
@@ -309,5 +363,5 @@ class VIGIEventBinarySensor(VIGIEntity, BinarySensorEntity):
         return f"event_{self.entity_description.key}"
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         return self._is_on
