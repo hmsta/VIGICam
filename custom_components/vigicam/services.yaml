@@ -2,8 +2,8 @@ ptz:
   name: PTZ Move
   description: >
     Start continuous camera movement in a direction. If duration is
-    specified the camera stops automatically; otherwise call vigicam.ptz_stop
-    to stop it.
+    specified the camera stops automatically; otherwise it stops after 30 seconds.
+    Call vigicam.ptz_stop to stop it sooner.
   fields:
     entity_id:
       name: Camera entities
@@ -42,7 +42,7 @@ ptz:
       name: Duration (seconds)
       description: >
         Seconds to move before stopping automatically. If omitted the camera
-        moves until vigicam.ptz_stop is called.
+        stops after 30 seconds. Call vigicam.ptz_stop to stop it sooner.
       selector:
         number:
           min: 0.1

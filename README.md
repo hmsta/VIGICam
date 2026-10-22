@@ -242,7 +242,7 @@ data:
   entity_id: camera.vigi_c540v_stream
   direction: right   # left / right / up / down / zoom_in / zoom_out
   speed: 0.4
-  duration: 3        # seconds (omit to move until vigicam.ptz_stop is called)
+  duration: 3        # seconds (defaults to 30; vigicam.ptz_stop stops sooner)
 ```
 
 ```yaml

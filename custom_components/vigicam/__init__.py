@@ -371,7 +371,6 @@ def _register_services(hass: HomeAssistant) -> None:
         duration = call.data.get("duration")
         pan_v, tilt_v, zoom_v = _DIRECTION_VECTORS[call.data["direction"]]
 
-        moving: list[VIGIOnvifPtz] = []
         for eid, data in _iter_targets(hass, call, "ptz"):
             if not data.get("onvif_ptz"):
                 _LOGGER.error("vigicam.ptz: no PTZ support for %s", eid)
@@ -380,17 +379,13 @@ def _register_services(hass: HomeAssistant) -> None:
             data["coordinator"].last_preset = None
             data["coordinator"].async_update_listeners()
             try:
-                await ptz.continuous_move(pan_v * speed, tilt_v * speed, zoom_v * speed)
+                if duration is not None:
+                    await ptz.jog(pan_v * speed, tilt_v * speed, zoom_v * speed, duration)
+                else:
+                    await ptz.continuous_move(pan_v * speed, tilt_v * speed, zoom_v * speed)
             except Exception as exc:
                 _LOGGER.error("vigicam.ptz failed for %s: %s", eid, exc)
                 continue
-            moving.append(ptz)
-
-        # One shared sleep, then stop every camera that started moving.
-        if duration and moving:
-            await asyncio.sleep(duration)
-            for ptz in moving:
-                await ptz.stop()
 
     async def handle_ptz_stop(call: ServiceCall) -> None:
         for eid, data in _iter_targets(hass, call, "ptz_stop"):
