@@ -10,15 +10,14 @@ import pytest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("force_close", [False, True])
-async def test_full_subscription_survives_server_disconnect_without_new_pullpoint(component, monkeypatch, caplog, force_close):
+async def test_full_subscription_survives_server_disconnect_without_new_pullpoint(component, sensor_module, monkeypatch, caplog):
     events = component("onvif_events")
     soap = component("onvif_soap")
-    monkeypatch.setattr(events, "HTTP_FORCE_CLOSE", force_close)
     caplog.set_level(logging.DEBUG, logger=soap.__name__)
     caplog.set_level(logging.DEBUG, logger=events.__name__)
     calls = Counter()
     notifications = []
+    transitions = []
     resumed = asyncio.Event()
     request_errors = []
     auth_values = set()
@@ -57,6 +56,7 @@ async def test_full_subscription_survives_server_disconnect_without_new_pullpoin
         elif operation == "SetSynchronizationPoint":
             body = "<tev:SetSynchronizationPointResponse/>"
         elif operation == "PullMessages":
+            assert root.findtext("s:Body/tev:PullMessages/tev:Timeout", namespaces=soap.NS) == "PT60S"
             if calls[operation] == 2:
                 request.transport.close()  # Complete request received, no SOAP reply.
                 return web.Response()
@@ -66,8 +66,13 @@ async def test_full_subscription_survives_server_disconnect_without_new_pullpoin
                 <wsnt:NotificationMessage><wsnt:Topic>x:RuleEngine/x:CellMotionDetector/x:Motion</wsnt:Topic>
                 <wsnt:Message><tt:Message PropertyOperation="Initialized"><tt:Source>
                 <tt:SimpleItem Value="A" Name="Rule"/></tt:Source><tt:Data>
-                <tt:SimpleItem Value="false" Name="IsMotion"/></tt:Data></tt:Message></wsnt:Message>
+                <tt:SimpleItem Value="true" Name="IsMotion"/></tt:Data></tt:Message></wsnt:Message>
                 </wsnt:NotificationMessage></tev:PullMessagesResponse>'''
+            if calls[operation] > 2:
+                # Recovery returns no state snapshot. The known True must survive.
+                response = ET.fromstring(f'<r xmlns:tev="{soap.NS["tev"]}" xmlns:wsnt="{soap.NS["wsnt"]}" xmlns:tt="{soap.NS["tt"]}">{body}</r>')[0]
+                response.remove(response.find("wsnt:NotificationMessage", soap.NS))
+                body = ET.tostring(response, encoding="unicode")
         elif operation == "Unsubscribe":
             body = "<wsnt:UnsubscribeResponse/>"
         else:
@@ -79,8 +84,10 @@ async def test_full_subscription_survives_server_disconnect_without_new_pullpoin
     def dispatch(_hass, signal, value):
         if signal == events.SIGNAL_VIGICAM_EVENT.format("entry"):
             notifications.append(value)
-            if calls["PullMessages"] >= 3:
-                resumed.set()
+            sensor._handle_event(value)
+        elif signal == events.SIGNAL_VIGICAM_CONNECTION.format("entry"):
+            transitions.append(value)
+            sensor._handle_connection(value)
 
     app = web.Application()
     app.router.add_post("/{path:.*}", camera)
@@ -94,31 +101,48 @@ async def test_full_subscription_survives_server_disconnect_without_new_pullpoin
     monkeypatch.setattr(events, "async_dispatcher_send", dispatch)
     hass = SimpleNamespace(async_create_background_task=lambda coro, name: asyncio.create_task(coro, name=name))
     client = events.VIGIOnvifEvents(hass, "unused", "user<&", "password", "entry")
+    description = next(d for d in sensor_module.BINARY_SENSORS if d.event_type == "motion")
+    sensor = sensor_module.VIGIEventBinarySensor(SimpleNamespace(last_update_success=True),
+        {"entry_id": "entry", "onvif_events": client}, description)
+    pull = client._pull
+
+    async def observe_pull():
+        if calls["PullMessages"] >= 2:
+            assert client.is_connected
+            assert sensor.available and sensor.is_on is True
+        result = await pull()
+        if calls["PullMessages"] >= 3:
+            resumed.set()
+        return result
+
+    client._pull = observe_pull
     try:
         await client.async_start()
         await asyncio.wait_for(resumed.wait(), 3)
         assert client.is_connected
+        assert sensor.available and sensor.is_on is True
+        assert transitions == [True]
     finally:
         await client.async_stop()
         await runner.cleanup()
     assert request_errors == []
     assert calls["CreatePullPointSubscription"] == 1
-    assert calls["SetSynchronizationPoint"] == 2
+    assert calls["SetSynchronizationPoint"] == 1
     assert calls["Unsubscribe"] == 1
-    assert all(event["active"] is False for event in notifications)
-    assert len(notifications) >= 2
+    assert len(notifications) == 1 and notifications[0]["active"] is True
+    assert transitions == [True, False]  # Disconnect only when explicitly stopped.
+    assert sensor.is_on is None
     assert client._session.closed
     assert client._session.connector is None
-    if force_close:
-        assert all(request_count == 1 for request_count in connections.values())
-        assert all(header == "close" for header in connection_headers)
-    else:
-        assert any(request_count > 1 for request_count in connections.values())
+    assert any(request_count > 1 for request_count in connections.values())
+    assert all(header != "close" for header in connection_headers)
     log = "\n".join(record.getMessage() for record in caplog.records
                     if record.name in (soap.__name__, events.__name__))
     assert "connection=new" in log
-    assert ("connection=reused" in log) is (not force_close)
-    assert f"http_reuse={'disabled' if force_close else 'enabled'}" in log
+    assert "connection=reused" in log
+    assert "http_reuse=enabled" in log
+    assert "diagnostics=3" in log and "http_timeout=90s" in log
+    assert "transition=transport_recovered" in log
     assert "operation=PullMessagesRequest" in log
     assert "error=ServerDisconnectedError" in log
     assert "age_s=" in log and "pull_attempts=2 pull_successes=1" in log

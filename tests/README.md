@@ -58,7 +58,8 @@ data:
   custom_components.vigicam.onvif_soap: debug
 ```
 
-The startup marker contains `diagnostics=2` and `http_reuse=disabled`. HTTP entries include a request ID,
+The startup marker contains `diagnostics=3`, `pull_timeout=60s`,
+`http_timeout=90s`, and `http_reuse=enabled`. HTTP entries include a request ID,
 operation, endpoint, timeout, elapsed time, status, and `connection=new` or
 `connection=reused`. Subscription entries include the age, attempted/successful
 pull counts, camera timestamps, remaining lease, and creation/release transitions.
@@ -71,33 +72,42 @@ least ten minutes, including a real detection, and retain the complete log from
 startup through any failure. Restore these two logger levels to `warning` after
 the test to stop verbose logging.
 
-## C340 connection-reuse trial
+## Long polling and transport recovery
 
-The first live run with corrected SOAP actions still lost four pull responses on
-reused HTTP connections, after approximately 82, 91, 123, and 91 seconds of connection
-life. Each retry successfully used the original subscription address and expiration.
-The subscription had not expired, and failures arrived before the 13-second client
-timeout. This narrows the investigation but does not establish why the camera closed
-the connections.
+The event client asks the camera to wait up to 60 seconds for notifications. An
+event can complete that request immediately; 60 seconds is the empty-poll wait,
+not an event-delivery interval. HTTP allows another 30 seconds for camera and
+network overhead. A poll is shortened when subscription renewal is due sooner.
 
-The current trial disables HTTP connection reuse for the ONVIF event client using
-`aiohttp.TCPConnector(force_close=True)`. The subscription, SOAP actions, 8-second
-pull timeout, and sensor-state handling remain the same. One connection is opened
-per request and closed after its response; this adds TCP handshakes. PTZ and OpenAPI
-sessions are unaffected. See the [aiohttp connector documentation](https://docs.aiohttp.org/en/stable/client_reference.html#aiohttp.BaseConnector).
+HTTP connections are pooled. A failed pull gets one quiet retry against the same
+subscription, without another synchronization request, an availability transition,
+or clearing known detector states. The health freshness limit covers both full
+HTTP waits, renewal requests, and the retry delay. A successful pull resets the
+retry budget. Two consecutive transport failures report an outage, release the
+subscription, and wait 15 seconds before subscribing again. Expired subscriptions
+and SOAP/protocol errors enter that recovery path immediately. Shutdown cancels
+any in-flight wait and unsubscribes.
 
-This test can run unattended; physical motion is not required to reproduce the
-connection problem. After copying the updated integration and restarting HA, save
-10–15 minutes of raw logs and a new packet capture. Verify:
+Local tests against a C340-W running firmware 2.2.3 Build 260616 reproduced TCP
+closes with both the VIGICam SOAP transport and onvif-zeep-async 4.3.0 while HA was
+disabled. Both continued using the same subscription afterward. The reference
+client also experienced a close with 60-second pulls. Longer waits reduce empty
+requests; they are not a claim that camera-initiated closes have been eliminated.
+The earlier fresh-connection experiment is no longer the production policy.
 
-- Startup includes `diagnostics=2` and `http_reuse=disabled`.
-- Requests report `connection=new`, and successful polls continue on the same
-  subscription without `ServerDisconnectedError`, request timeouts, or renew storms.
-- TCP connections closing **after complete responses** are expected in this mode.
-  The failure being investigated is closure **before the response completes**.
+When verifying this behavior, check that:
 
-If failures stop, that supports a keep-alive compatibility problem; it does not prove
-the precise camera-side cause or validate detection delivery. Detection sensors can
-still be unknown until a corresponding state notification arrives. The baseline with
-connection reuse is commit `740398f`; `test_onvif_http.py` exercises both transport modes
-against real local sockets, including recovery from an injected lost reply.
+- Empty pulls request `PT60S` except near renewal, and HTTP connections are reused.
+- A single lost reply is followed by `transition=transport_recovered` on the same
+  subscription, without a disconnected/connected signal or a new pull point.
+- Known detector properties survive that retry, including when the next reply is
+  empty. A real detection can still complete a long poll immediately.
+- Repeated failures report unavailable and back off; a real outage must not leave
+  stale detector states available indefinitely.
+- Reloading or stopping during a long poll or retry releases the subscription.
+
+`test_onvif_http.py` injects a lost reply over real local sockets and checks the
+actual sensor state and connection signals. Lifecycle tests cover the timeout
+budget, short leases, renewal during recovery, repeated failures, and cancellation.
+Camera event delivery remains a separate verification: an empty reply cannot
+establish that detection is enabled or that initial property states are supplied.

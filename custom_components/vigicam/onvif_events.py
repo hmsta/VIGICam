@@ -33,17 +33,21 @@ from .onvif_soap import (
 _LOGGER = logging.getLogger(__name__)
 
 ONVIF_SERVICE_URL = "http://{}:80/onvif/service"
-PULL_TIMEOUT_S = 8          # camera holds connection this long if no events
+PULL_TIMEOUT_S = 60         # maximum wait; the camera returns immediately on events
+HTTP_TIMEOUT_MARGIN_S = 30  # allow camera processing and network delay after the wait
+CONTROL_TIMEOUT_S = 10
 SUBSCRIPTION_DURATION = "PT1H"
 RENEW_MARGIN_S = 300        # renew 5 min before expiry
 RESUBSCRIBE_DELAY_S = 15   # backoff between subscribe attempts
-TRANSPORT_RETRIES = 2
+TRANSPORT_RETRIES = 1       # one quiet retry before reporting a sustained outage
 TRANSPORT_RETRY_DELAY_S = 1
 AUTO_CLEAR_S = 15           # seconds before a detected state auto-resets
-# Compatibility trial: the C340 drops unanswered requests on reused sockets
-# while its subscription remains valid. Keep the subscription, but release each
-# HTTP connection after its response. Live verification of this workaround is pending.
-HTTP_FORCE_CLOSE = True
+# A failed long poll and its retry can both consume their full HTTP timeout.
+# Include renewal and retry delays so health checks do not flap during recovery.
+HEALTH_TIMEOUT_S = (
+    (TRANSPORT_RETRIES + 1) * (PULL_TIMEOUT_S + HTTP_TIMEOUT_MARGIN_S + CONTROL_TIMEOUT_S)
+    + TRANSPORT_RETRIES * TRANSPORT_RETRY_DELAY_S + 5
+)
 
 SIGNAL_VIGICAM_OPENAPI_CONNECTION = "vigicam_openapi_connection_{}"
 SIGNAL_VIGICAM_CONNECTION = "vigicam_connection_{}"
@@ -109,11 +113,11 @@ class VIGIOnvifEvents:
 
     @property
     def is_connected(self) -> bool:
-        """True when an active pull-point subscription exists."""
+        """Remain healthy through one bounded transport retry on the same subscription."""
         return (
             self._connected
             and self._last_success is not None
-            and time.monotonic() - self._last_success < PULL_TIMEOUT_S + 10
+            and time.monotonic() - self._last_success < HEALTH_TIMEOUT_S
             and self._sub_address is not None
             and self._task is not None
             and not self._task.done()
@@ -129,13 +133,13 @@ class VIGIOnvifEvents:
         if self._task and not self._task.done():
             return
         _LOGGER.debug(
-            "ONVIF client starting camera=%s diagnostics=2 pull_timeout=%ss http_timeout=%ss "
-            "requested_lease=%s aiohttp=%s http_reuse=%s",
-            self._ip, PULL_TIMEOUT_S, PULL_TIMEOUT_S + 5, SUBSCRIPTION_DURATION, aiohttp.__version__,
-            "disabled" if HTTP_FORCE_CLOSE else "enabled",
+            "ONVIF client starting camera=%s diagnostics=3 pull_timeout=%ss http_timeout=%ss "
+            "requested_lease=%s aiohttp=%s http_reuse=enabled transport_retries=%s health_timeout=%ss",
+            self._ip, PULL_TIMEOUT_S, PULL_TIMEOUT_S + HTTP_TIMEOUT_MARGIN_S,
+            SUBSCRIPTION_DURATION, aiohttp.__version__, TRANSPORT_RETRIES, HEALTH_TIMEOUT_S,
         )
         self._session = aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(force_close=HTTP_FORCE_CLOSE),
+            connector=aiohttp.TCPConnector(),
             trace_configs=[soap_trace_config()],
         )
         if not await self._subscribe():
@@ -216,7 +220,7 @@ class VIGIOnvifEvents:
                 "<tev:CreatePullPointSubscription>"
                 f"<tev:InitialTerminationTime>{SUBSCRIPTION_DURATION}</tev:InitialTerminationTime>"
                 "</tev:CreatePullPointSubscription>",
-                timeout=10,
+                timeout=CONTROL_TIMEOUT_S,
             )
             require_response(resp, "tev:CreatePullPointSubscriptionResponse")
             reference = resp.find("tev:SubscriptionReference", NS)
@@ -280,7 +284,7 @@ class VIGIOnvifEvents:
             self._sub_address, _RENEW_ACTION,
             "<wsnt:Renew>"
             f"<wsnt:TerminationTime>{SUBSCRIPTION_DURATION}</wsnt:TerminationTime>"
-            "</wsnt:Renew>", timeout=10,
+            "</wsnt:Renew>", timeout=CONTROL_TIMEOUT_S,
         )
         require_response(resp, "wsnt:RenewResponse")
         self._update_expiry(resp, "wsnt", renewed=True)
@@ -290,7 +294,7 @@ class VIGIOnvifEvents:
         """Request current property states when a subscription starts."""
         try:
             response = await self._soap(
-                self._sub_address, _SYNC_ACTION, "<tev:SetSynchronizationPoint/>", timeout=10,
+                self._sub_address, _SYNC_ACTION, "<tev:SetSynchronizationPoint/>", timeout=CONTROL_TIMEOUT_S,
             )
             require_response(response, "tev:SetSynchronizationPointResponse")
         except OnvifFault as exc:
@@ -332,14 +336,19 @@ class VIGIOnvifEvents:
     # ── Polling ───────────────────────────────────────────────────────────────
 
     async def _pull(self) -> list[dict[str, Any]]:
+        # Short leases need a chance to renew before a full long poll completes.
+        # The loop renews first when due; events can still return at any time.
+        pull_timeout = PULL_TIMEOUT_S
+        if self._renew_at is not None:
+            pull_timeout = min(pull_timeout, max(1, int(self._renew_at - time.monotonic())))
         self._pull_attempts += 1
         resp = await self._soap(
             self._sub_address, _PULL_ACTION,
             "<tev:PullMessages>"
-            f"<tev:Timeout>PT{PULL_TIMEOUT_S}S</tev:Timeout>"
+            f"<tev:Timeout>PT{pull_timeout}S</tev:Timeout>"
             "<tev:MessageLimit>100</tev:MessageLimit>"
             "</tev:PullMessages>",
-            timeout=PULL_TIMEOUT_S + 5,
+            timeout=pull_timeout + HTTP_TIMEOUT_MARGIN_S,
         )
         require_response(resp, "tev:PullMessagesResponse")
         self._update_expiry(resp, "tev")
@@ -383,19 +392,16 @@ class VIGIOnvifEvents:
                             continue
                     if self._renew_at is not None and time.monotonic() >= self._renew_at:
                         await self._renew()
-                    if transport_failures:
-                        # A lost reply may have contained a state change. Obtain a
-                        # fresh property snapshot before trusting event states again.
-                        await self._synchronize()
                     events = await self._pull()
                     self._last_success = time.monotonic()
                     self._set_connected(True)
+                    if transport_failures:
+                        self._log_subscription("transport_recovered")
                     transport_failures = 0
                     for event in events:
                         _LOGGER.debug("ONVIF event %s: %s", self._ip, event)
                         self._dispatch(event)
                 except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as exc:
-                    self._set_connected(False)
                     transport_failures += 1
                     # A closed HTTP connection does not invalidate its ONVIF subscription.
                     # aiohttp discards the broken socket; the next POST opens a new one.
@@ -403,16 +409,19 @@ class VIGIOnvifEvents:
                             and self._expiry_deadline is not None
                             and time.monotonic() < self._expiry_deadline):
                         _LOGGER.debug(
-                            "ONVIF transport error for %s (%s: %s); retrying existing subscription (%s/%s)",
-                            self._ip, type(exc).__name__, exc, transport_failures, TRANSPORT_RETRIES,
+                            "ONVIF transport error for %s (%s); retrying existing subscription (%s/%s)",
+                            self._ip, type(exc).__name__, transport_failures, TRANSPORT_RETRIES,
                         )
                         await asyncio.sleep(TRANSPORT_RETRY_DELAY_S)
                         continue
-                    _LOGGER.warning("ONVIF transport failed for %s: %s: %s", self._ip, type(exc).__name__, exc)
+                    self._set_connected(False)
+                    _LOGGER.warning("ONVIF transport failed for %s after %s consecutive failures: %s",
+                                    self._ip, transport_failures, type(exc).__name__)
                     await self._unsubscribe()
                     transport_failures = 0
                     await asyncio.sleep(RESUBSCRIBE_DELAY_S)
                 except Exception as exc:
+                    self._set_connected(False)
                     _LOGGER.warning("ONVIF poll failed for %s: %s: %s", self._ip, type(exc).__name__, exc)
                     await self._unsubscribe()
                     transport_failures = 0

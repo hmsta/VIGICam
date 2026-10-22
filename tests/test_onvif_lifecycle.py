@@ -69,14 +69,22 @@ async def test_disconnect_retries_same_subscription(component, client, monkeypat
     assert client._sub_address == "http://camera:1040/events"
     client._subscribe.assert_not_awaited()
     client._unsubscribe.assert_not_awaited()
-    client._synchronize.assert_awaited_once()
+    client._synchronize.assert_not_awaited()
     sleep.assert_awaited_once_with(events.TRANSPORT_RETRY_DELAY_S)
 
 
 @pytest.mark.asyncio
 async def test_repeated_disconnects_release_and_back_off(component, client, monkeypatch):
     events = component("onvif_events")
-    client._pull = AsyncMock(side_effect=aiohttp.ServerDisconnectedError())
+    client._connected = True
+    transitions = []
+    monkeypatch.setattr(events, "async_dispatcher_send", lambda hass, signal, value: transitions.append(value))
+
+    async def fail():
+        assert client._connected  # Keep state through the quiet retry, until it too fails.
+        raise aiohttp.ServerDisconnectedError()
+
+    client._pull = AsyncMock(side_effect=fail)
     client._soap = AsyncMock(return_value=ET.fromstring(f'<n:UnsubscribeResponse xmlns:n="{WSNT}"/>'))
 
     async def sleep(delay):
@@ -88,6 +96,8 @@ async def test_repeated_disconnects_release_and_back_off(component, client, monk
     assert client._pull.await_count == events.TRANSPORT_RETRIES + 1
     assert client._soap.call_args.args[1] == events._UNSUBSCRIBE_ACTION
     assert client._sub_address is None
+    assert transitions == [False]
+    client._synchronize.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -127,8 +137,103 @@ async def test_health_requires_recent_success(component, client, monkeypatch):
         client._last_success = 1000
         client._set_connected(True)
         assert client.is_connected
-        client._last_success = 900
+        # Even a full failed HTTP wait plus the next long poll is not an outage.
+        client._last_success = 1000 - (events.PULL_TIMEOUT_S + events.HTTP_TIMEOUT_MARGIN_S
+                                      + events.TRANSPORT_RETRY_DELAY_S + events.PULL_TIMEOUT_S)
+        assert client.is_connected
+        client._last_success = 1000 - events.HEALTH_TIMEOUT_S
         assert not client.is_connected
     finally:
         client._task.cancel()
         await asyncio.gather(client._task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("renew_in,expected_wait", [(300, 60), (25, 25)])
+async def test_long_poll_wait_and_http_timeout_allow_renewal(component, client, monkeypatch, renew_in, expected_wait):
+    events = component("onvif_events")
+    monkeypatch.setattr(events.time, "monotonic", lambda: 1000)
+    client._renew_at = 1000 + renew_in
+    client._soap = AsyncMock(return_value=timed_response("PullMessagesResponse"))
+    await client._pull()
+    request = ET.fromstring(client._soap.call_args.args[2].replace(
+        "<tev:PullMessages>", f'<tev:PullMessages xmlns:tev="{EVENTS}">'))
+    assert request.findtext(f"{{{EVENTS}}}Timeout") == f"PT{expected_wait}S"
+    assert client._soap.call_args.kwargs["timeout"] == expected_wait + events.HTTP_TIMEOUT_MARGIN_S
+
+
+@pytest.mark.asyncio
+async def test_renewal_is_checked_before_retrying_a_failed_pull(component, client, monkeypatch):
+    events = component("onvif_events")
+    now = [1000]
+    monkeypatch.setattr(events.time, "monotonic", lambda: now[0])
+    client._renew_at = 1010
+    client._expiry_deadline = 1200
+    calls = []
+
+    async def pull():
+        calls.append("pull")
+        if len(calls) == 1:
+            now[0] = 1010
+            raise aiohttp.ServerDisconnectedError()
+        raise asyncio.CancelledError()
+
+    async def renew():
+        calls.append("renew")
+        client._renew_at = 1100
+
+    client._pull = pull
+    client._renew = renew
+    monkeypatch.setattr(events.asyncio, "sleep", AsyncMock())
+    await client._poll_loop()
+    assert calls == ["pull", "renew", "pull"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [aiohttp.ServerDisconnectedError(), aiohttp.ClientPayloadError(), TimeoutError()])
+async def test_success_resets_quiet_retry_budget(component, client, monkeypatch, error):
+    events = component("onvif_events")
+    client._pull = AsyncMock(side_effect=[[], error, [], error, [], asyncio.CancelledError()])
+    client._unsubscribe = AsyncMock()
+    transitions = []
+    monkeypatch.setattr(events, "async_dispatcher_send", lambda hass, signal, value: transitions.append(value))
+    monkeypatch.setattr(events.asyncio, "sleep", AsyncMock())
+    await client._poll_loop()
+    assert transitions == [True, False]  # False is emitted only when the loop is stopped.
+    client._unsubscribe.assert_not_awaited()
+    client._synchronize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_expired_subscription_is_not_retried(component, client, monkeypatch):
+    events = component("onvif_events")
+    client._expiry_deadline = events.time.monotonic() - 1
+    client._pull = AsyncMock(side_effect=aiohttp.ServerDisconnectedError())
+    client._soap = AsyncMock(return_value=ET.fromstring(f'<n:UnsubscribeResponse xmlns:n="{WSNT}"/>'))
+    sleep = AsyncMock(side_effect=asyncio.CancelledError())
+    monkeypatch.setattr(events.asyncio, "sleep", sleep)
+    await client._poll_loop()
+    assert client._pull.await_count == 1
+    assert client._sub_address is None
+    sleep.assert_awaited_once_with(events.RESUBSCRIBE_DELAY_S)
+
+
+@pytest.mark.asyncio
+async def test_stop_during_quiet_retry_releases_subscription(component, client, monkeypatch):
+    events = component("onvif_events")
+    retrying = asyncio.Event()
+    wait_forever = asyncio.Event()
+    client._pull = AsyncMock(side_effect=aiohttp.ServerDisconnectedError())
+    client._soap = AsyncMock(return_value=ET.fromstring(f'<n:UnsubscribeResponse xmlns:n="{WSNT}"/>'))
+
+    async def sleep(delay):
+        retrying.set()
+        await wait_forever.wait()
+
+    monkeypatch.setattr(events.asyncio, "sleep", sleep)
+    client._task = asyncio.create_task(client._poll_loop())
+    await asyncio.wait_for(retrying.wait(), 1)
+    await client.async_stop()
+    assert client._pull.await_count == 1
+    assert client._sub_address is None
+    client._session.close.assert_awaited_once()
