@@ -25,7 +25,10 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .onvif_soap import NS, OnvifError, OnvifFault, discover_services, envelope, post_soap, require_response
+from .onvif_soap import (
+    NS, OnvifError, OnvifFault, debug_endpoint, discover_services,
+    envelope, post_soap, require_response, soap_trace_config,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,6 +98,10 @@ class VIGIOnvifEvents:
         self._connected = False
         self._task: asyncio.Task | None = None
         self._session: aiohttp.ClientSession | None = None
+        self._subscription_number = 0
+        self._subscription_started: float | None = None
+        self._pull_attempts = 0
+        self._pull_successes = 0
 
     @property
     def is_connected(self) -> bool:
@@ -117,7 +124,12 @@ class VIGIOnvifEvents:
         """
         if self._task and not self._task.done():
             return
-        self._session = aiohttp.ClientSession()
+        _LOGGER.debug(
+            "ONVIF client starting camera=%s diagnostics=1 pull_timeout=%ss http_timeout=%ss "
+            "requested_lease=%s aiohttp=%s",
+            self._ip, PULL_TIMEOUT_S, PULL_TIMEOUT_S + 5, SUBSCRIPTION_DURATION, aiohttp.__version__,
+        )
+        self._session = aiohttp.ClientSession(trace_configs=[soap_trace_config()])
         if not await self._subscribe():
             _LOGGER.warning(
                 "ONVIF subscribe failed for %s — retrying in the background; "
@@ -152,8 +164,31 @@ class VIGIOnvifEvents:
         return envelope(url, action, body, self._username, self._password, parameters)
 
     async def _soap(self, url: str, action: str, body: str, timeout: int = 15) -> ET.Element:
-        return await post_soap(
-            self._session, url, action, self._envelope(url, action, body), timeout
+        operation = action.rsplit("/", 1)[-1]
+        self._log_subscription("request", operation)
+        try:
+            return await post_soap(
+                self._session, url, action, self._envelope(url, action, body), timeout
+            )
+        except (Exception, asyncio.CancelledError) as exc:
+            self._log_subscription("request_failed", f"{operation}:{type(exc).__name__}")
+            raise
+
+    def _log_subscription(self, transition: str, operation: str = "-") -> None:
+        if not _LOGGER.isEnabledFor(logging.DEBUG):
+            return
+        now = time.monotonic()
+        age = now - self._subscription_started if self._subscription_started is not None else None
+        last_ok = now - self._last_success if self._last_success is not None else None
+        remaining = self._expiry_deadline - now if self._expiry_deadline is not None else None
+        _LOGGER.debug(
+            "ONVIF subscription camera=%s id=%s transition=%s operation=%s endpoint=%s "
+            "age_s=%s pull_attempts=%s pull_successes=%s since_last_success_s=%s lease_remaining_s=%s",
+            self._ip, self._subscription_number, transition, operation,
+            debug_endpoint(self._sub_address) if self._sub_address else "-",
+            round(age, 3) if age is not None else None, self._pull_attempts, self._pull_successes,
+            round(last_ok, 3) if last_ok is not None else None,
+            round(remaining, 3) if remaining is not None else None,
         )
 
     # ── Subscription ─────────────────────────────────────────────────────────
@@ -189,10 +224,14 @@ class VIGIOnvifEvents:
             if address is None or not (address.text or "").strip():
                 raise OnvifError("Missing subscription address")
             self._sub_address = address.text.strip()
+            self._subscription_number += 1
+            self._subscription_started = time.monotonic()
+            self._pull_attempts = 0
+            self._pull_successes = 0
             self._reference_parameters = tuple(parameters) if parameters is not None else ()
             self._update_expiry(resp, "wsnt", renewed=True)
             await self._synchronize()
-            _LOGGER.debug("ONVIF subscription: %s expires %s", self._sub_address, self._sub_expiry)
+            self._log_subscription("created")
             return True
         except Exception as exc:
             _LOGGER.warning("ONVIF subscribe failed for %s: %s", self._ip, exc)
@@ -221,6 +260,12 @@ class VIGIOnvifEvents:
             # Repeated responses must not continually postpone a scheduled renewal.
             self._expiry_deadline = min(self._expiry_deadline, deadline)
         self._sub_expiry = expiry
+        _LOGGER.debug(
+            "ONVIF lease camera=%s id=%s response=%s camera_current=%s termination=%s "
+            "reported_remaining_s=%.3f renew_in_s=%.3f",
+            self._ip, self._subscription_number, response.tag.rsplit("}", 1)[-1],
+            current.isoformat(), expiry.isoformat(), lifetime, self._renew_at - now,
+        )
 
     async def _renew(self) -> None:
         resp = await self._soap(
@@ -249,6 +294,7 @@ class VIGIOnvifEvents:
         if self._connected == connected:
             return
         self._connected = connected
+        self._log_subscription("connected" if connected else "disconnected")
         async_dispatcher_send(
             self._hass, SIGNAL_VIGICAM_CONNECTION.format(self._entry_id), connected,
         )
@@ -261,20 +307,24 @@ class VIGIOnvifEvents:
                     self._sub_address, _UNSUBSCRIBE_ACTION, "<wsnt:Unsubscribe/>", timeout=5,
                 )
                 require_response(response, "wsnt:UnsubscribeResponse")
+                self._log_subscription("unsubscribed")
         except Exception as exc:
             _LOGGER.debug("ONVIF unsubscribe failed for %s: %s", self._ip, exc)
         finally:
+            self._log_subscription("released")
             self._sub_address = None
             self._sub_expiry = None
             self._expiry_deadline = None
             self._renew_at = None
             self._reference_parameters = ()
             self._last_success = None
+            self._subscription_started = None
             self._set_connected(False)
 
     # ── Polling ───────────────────────────────────────────────────────────────
 
     async def _pull(self) -> list[dict[str, Any]]:
+        self._pull_attempts += 1
         resp = await self._soap(
             self._sub_address, _PULL_ACTION,
             "<tev:PullMessages>"
@@ -306,6 +356,12 @@ class VIGIOnvifEvents:
                 "operation": message.get("PropertyOperation"),
                 **sections,
             })
+        self._pull_successes += 1
+        _LOGGER.debug(
+            "ONVIF poll result camera=%s id=%s attempt=%s successes=%s notifications=%s parsed_events=%s",
+            self._ip, self._subscription_number, self._pull_attempts, self._pull_successes,
+            len(resp.findall("wsnt:NotificationMessage", NS)), len(events),
+        )
         return events
 
     async def _poll_loop(self) -> None:

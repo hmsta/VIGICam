@@ -20,7 +20,7 @@ from xml.sax.saxutils import escape
 
 import aiohttp
 
-from .onvif_soap import NS, OnvifError, discover_services, envelope, post_soap, require_response
+from .onvif_soap import NS, OnvifError, discover_services, envelope, post_soap, require_response, soap_trace_config
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ class VIGIOnvifPtz:
         if self._closed:
             raise OnvifError("PTZ client is closed")
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            self._session = aiohttp.ClientSession(trace_configs=[soap_trace_config()])
         return self._session
 
     async def _cancel_stop_task(self) -> None:

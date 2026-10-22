@@ -1,11 +1,16 @@
 """Shared SOAP 1.2 transport and WS-Security for ONVIF clients."""
 from __future__ import annotations
 
+import asyncio
 import base64
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+from itertools import count
+import logging
 import os
+import time
+from urllib.parse import urlsplit
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
@@ -13,6 +18,9 @@ from xml.sax.saxutils import escape
 import aiohttp
 from defusedxml.ElementTree import fromstring
 from defusedxml.common import DefusedXmlException
+
+_LOGGER = logging.getLogger(__name__)
+_REQUEST_IDS = count(1)
 
 NS = {
     "s": "http://www.w3.org/2003/05/soap-envelope",
@@ -109,14 +117,82 @@ def require_response(response: ET.Element, tag: str) -> ET.Element:
 async def post_soap(
     session: aiohttp.ClientSession, url: str, action: str, request: str, timeout: float,
 ) -> ET.Element:
-    async with session.post(
-        url,
-        data=request.encode(),
-        headers={"Content-Type": f'application/soap+xml; charset=utf-8; action="{action}"'},
-        timeout=aiohttp.ClientTimeout(total=timeout),
-        allow_redirects=False,
-    ) as response:
-        return parse_response(await response.text(), response.status)
+    request_id = next(_REQUEST_IDS)
+    operation = action.rsplit("/", 1)[-1]
+    endpoint = debug_endpoint(url)
+    started = time.monotonic()
+    context = {"connection": "untraced"}
+    status = None
+    _LOGGER.debug(
+        "ONVIF HTTP start id=%s operation=%s endpoint=%s timeout=%.1fs",
+        request_id, operation, endpoint, timeout,
+    )
+    try:
+        async with session.post(
+            url,
+            data=request.encode(),
+            headers={"Content-Type": f'application/soap+xml; charset=utf-8; action="{action}"'},
+            timeout=aiohttp.ClientTimeout(total=timeout),
+            allow_redirects=False,
+            trace_request_ctx=context,
+        ) as response:
+            status = response.status
+            text = await response.text()
+            result = parse_response(text, status)
+            _LOGGER.debug(
+                "ONVIF HTTP done id=%s operation=%s endpoint=%s status=%s elapsed=%.3fs "
+                "connection=%s response=%s response_chars=%s server_connection=%s keep_alive=%s",
+                request_id, operation, endpoint, status, time.monotonic() - started,
+                context["connection"], result.tag.rsplit("}", 1)[-1], len(text),
+                response.headers.get("Connection", "-")[:80],
+                response.headers.get("Keep-Alive", "-")[:80],
+            )
+            return result
+    except (Exception, asyncio.CancelledError) as exc:
+        # Log metadata only: request XML contains UsernameToken credentials, and
+        # arbitrary exception strings or response bodies can echo sensitive data.
+        _LOGGER.debug(
+            "ONVIF HTTP failed id=%s operation=%s endpoint=%s status=%s elapsed=%.3fs "
+            "connection=%s error=%s fault_codes=%s",
+            request_id, operation, endpoint, status, time.monotonic() - started,
+            context["connection"], type(exc).__name__, getattr(exc, "codes", ()),
+        )
+        raise
+
+
+def debug_endpoint(url: str) -> str:
+    """Identify the service without URL credentials, query parameters or fragments."""
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or "unknown"
+        if ":" in host:
+            host = f"[{host}]"
+        port = f":{parsed.port}" if parsed.port is not None else ""
+        return f"{parsed.scheme}://{host}{port}{parsed.path[:160]}"
+    except ValueError:
+        return "invalid-endpoint"
+
+
+def soap_trace_config() -> aiohttp.TraceConfig:
+    """Observe connection acquisition without changing pooling or timeout policy."""
+    trace = aiohttp.TraceConfig()
+
+    async def creating(_session, context, _params):
+        if context.trace_request_ctx is not None:
+            context.trace_request_ctx["connection"] = "connecting"
+
+    async def created(_session, context, _params):
+        if context.trace_request_ctx is not None:
+            context.trace_request_ctx["connection"] = "new"
+
+    async def reused(_session, context, _params):
+        if context.trace_request_ctx is not None:
+            context.trace_request_ctx["connection"] = "reused"
+
+    trace.on_connection_create_start.append(creating)
+    trace.on_connection_create_end.append(created)
+    trace.on_connection_reuseconn.append(reused)
+    return trace
 
 
 async def discover_services(

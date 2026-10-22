@@ -17,8 +17,8 @@ socket closure, synchronization, and unsubscribe through real HTTP connections.
 1. Back up the installed integration, copy the repository's
    `custom_components/vigicam` directory into Home Assistant's
    `custom_components`, and restart Home Assistant.
-2. Enable debug logging for `custom_components.vigicam.onvif_events`. Capture the
-   camera's port 80 traffic and the subscription ports returned by the camera.
+2. Enable the event and SOAP debug loggers as shown below. Capture the camera's
+   port 80 traffic and the subscription ports returned by the camera.
 3. Observe at least ten minutes. Check the packet capture for camera-initiated
    closures, even if the integration reconnects successfully. Quiet logs or a
    stable sensor alone do not establish that the original hangup trigger is fixed.
@@ -35,3 +35,38 @@ socket closure, synchronization, and unsubscribe through real HTTP connections.
 The action-identifier correction is the first local fix commit, so it can still
 be tested independently if the combined changes leave the hangup cause unclear.
 Packet captures remain local under the ignored `tmp` directory.
+
+## Debug logging for the live test
+
+To capture startup and service discovery, merge these entries into the existing
+`logger` configuration in Home Assistant's `configuration.yaml` before restarting:
+
+```yaml
+logger:
+  default: warning
+  logs:
+    custom_components.vigicam.onvif_events: debug
+    custom_components.vigicam.onvif_soap: debug
+```
+
+Alternatively, enable them after startup in Developer Tools > Actions:
+
+```yaml
+action: logger.set_level
+data:
+  custom_components.vigicam.onvif_events: debug
+  custom_components.vigicam.onvif_soap: debug
+```
+
+The startup marker contains `diagnostics=1`. HTTP entries include a request ID,
+operation, endpoint, timeout, elapsed time, status, and `connection=new` or
+`connection=reused`. Subscription entries include the age, attempted/successful
+pull counts, camera timestamps, remaining lease, and creation/release transitions.
+Successful empty polls are logged too. Request XML and authentication headers are
+not dumped; HTTP diagnostic URLs exclude user information, queries, and fragments.
+
+Keep a packet capture alongside the log. The connection trace identifies reuse,
+but does not expose the TCP source port or prove which peer sent FIN. Capture at
+least ten minutes, including a real detection, and retain the complete log from
+startup through any failure. Restore these two logger levels to `warning` after
+the test to stop verbose logging.

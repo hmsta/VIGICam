@@ -1,5 +1,6 @@
 """Exercise real aiohttp sockets against a local synthetic ONVIF camera."""
 import asyncio
+import logging
 from collections import Counter
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
@@ -9,17 +10,22 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_full_subscription_survives_server_disconnect_without_new_pullpoint(component, monkeypatch):
+async def test_full_subscription_survives_server_disconnect_without_new_pullpoint(component, monkeypatch, caplog):
     events = component("onvif_events")
     soap = component("onvif_soap")
+    caplog.set_level(logging.DEBUG, logger=soap.__name__)
+    caplog.set_level(logging.DEBUG, logger=events.__name__)
     calls = Counter()
     notifications = []
     resumed = asyncio.Event()
     request_errors = []
+    auth_values = set()
     base = ""
 
     async def camera(request):
         root = ET.fromstring(await request.text())
+        for field in ("Username", "Password", "Nonce"):
+            auth_values.add(root.findtext(f".//wsse:{field}", namespaces=soap.NS))
         action = root.findtext("s:Header/wsa5:Action", namespaces=soap.NS)
         operation = root.find("s:Body", soap.NS)[0].tag.split("}")[-1]
         calls[operation] += 1
@@ -96,3 +102,14 @@ async def test_full_subscription_survives_server_disconnect_without_new_pullpoin
     assert all(event["active"] is False for event in notifications)
     assert len(notifications) >= 2
     assert client._session.closed
+    log = "\n".join(record.getMessage() for record in caplog.records
+                    if record.name in (soap.__name__, events.__name__))
+    assert "connection=new" in log
+    assert "connection=reused" in log
+    assert "operation=PullMessagesRequest" in log
+    assert "error=ServerDisconnectedError" in log
+    assert "age_s=" in log and "pull_attempts=2 pull_successes=1" in log
+    assert "transition=created" in log and "transition=unsubscribed" in log
+    assert "camera_current=2030-01-01T00:00:00+00:00" in log
+    assert "parsed_events=1" in log
+    assert all(value not in log for value in auth_values if value)
