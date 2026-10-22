@@ -58,7 +58,7 @@ data:
   custom_components.vigicam.onvif_soap: debug
 ```
 
-The startup marker contains `diagnostics=1`. HTTP entries include a request ID,
+The startup marker contains `diagnostics=2` and `http_reuse=disabled`. HTTP entries include a request ID,
 operation, endpoint, timeout, elapsed time, status, and `connection=new` or
 `connection=reused`. Subscription entries include the age, attempted/successful
 pull counts, camera timestamps, remaining lease, and creation/release transitions.
@@ -70,3 +70,34 @@ but does not expose the TCP source port or prove which peer sent FIN. Capture at
 least ten minutes, including a real detection, and retain the complete log from
 startup through any failure. Restore these two logger levels to `warning` after
 the test to stop verbose logging.
+
+## C340 connection-reuse trial
+
+The first live run with corrected SOAP actions still lost four pull responses on
+reused HTTP connections, after approximately 82, 91, 123, and 91 seconds of connection
+life. Each retry successfully used the original subscription address and expiration.
+The subscription had not expired, and failures arrived before the 13-second client
+timeout. This narrows the investigation but does not establish why the camera closed
+the connections.
+
+The current trial disables HTTP connection reuse for the ONVIF event client using
+`aiohttp.TCPConnector(force_close=True)`. The subscription, SOAP actions, 8-second
+pull timeout, and sensor-state handling remain the same. One connection is opened
+per request and closed after its response; this adds TCP handshakes. PTZ and OpenAPI
+sessions are unaffected. See the [aiohttp connector documentation](https://docs.aiohttp.org/en/stable/client_reference.html#aiohttp.BaseConnector).
+
+This test can run unattended; physical motion is not required to reproduce the
+connection problem. After copying the updated integration and restarting HA, save
+10–15 minutes of raw logs and a new packet capture. Verify:
+
+- Startup includes `diagnostics=2` and `http_reuse=disabled`.
+- Requests report `connection=new`, and successful polls continue on the same
+  subscription without `ServerDisconnectedError`, request timeouts, or renew storms.
+- TCP connections closing **after complete responses** are expected in this mode.
+  The failure being investigated is closure **before the response completes**.
+
+If failures stop, that supports a keep-alive compatibility problem; it does not prove
+the precise camera-side cause or validate detection delivery. Detection sensors can
+still be unknown until a corresponding state notification arrives. The baseline with
+connection reuse is commit `740398f`; `test_onvif_http.py` exercises both transport modes
+against real local sockets, including recovery from an injected lost reply.

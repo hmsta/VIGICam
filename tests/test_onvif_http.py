@@ -10,9 +10,11 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_full_subscription_survives_server_disconnect_without_new_pullpoint(component, monkeypatch, caplog):
+@pytest.mark.parametrize("force_close", [False, True])
+async def test_full_subscription_survives_server_disconnect_without_new_pullpoint(component, monkeypatch, caplog, force_close):
     events = component("onvif_events")
     soap = component("onvif_soap")
+    monkeypatch.setattr(events, "HTTP_FORCE_CLOSE", force_close)
     caplog.set_level(logging.DEBUG, logger=soap.__name__)
     caplog.set_level(logging.DEBUG, logger=events.__name__)
     calls = Counter()
@@ -20,9 +22,13 @@ async def test_full_subscription_survives_server_disconnect_without_new_pullpoin
     resumed = asyncio.Event()
     request_errors = []
     auth_values = set()
+    connections = Counter()
+    connection_headers = []
     base = ""
 
     async def camera(request):
+        connections[request.transport] += 1
+        connection_headers.append(request.headers.get("Connection"))
         root = ET.fromstring(await request.text())
         for field in ("Username", "Password", "Nonce"):
             auth_values.add(root.findtext(f".//wsse:{field}", namespaces=soap.NS))
@@ -102,10 +108,17 @@ async def test_full_subscription_survives_server_disconnect_without_new_pullpoin
     assert all(event["active"] is False for event in notifications)
     assert len(notifications) >= 2
     assert client._session.closed
+    assert client._session.connector is None
+    if force_close:
+        assert all(request_count == 1 for request_count in connections.values())
+        assert all(header == "close" for header in connection_headers)
+    else:
+        assert any(request_count > 1 for request_count in connections.values())
     log = "\n".join(record.getMessage() for record in caplog.records
                     if record.name in (soap.__name__, events.__name__))
     assert "connection=new" in log
-    assert "connection=reused" in log
+    assert ("connection=reused" in log) is (not force_close)
+    assert f"http_reuse={'disabled' if force_close else 'enabled'}" in log
     assert "operation=PullMessagesRequest" in log
     assert "error=ServerDisconnectedError" in log
     assert "age_s=" in log and "pull_attempts=2 pull_successes=1" in log

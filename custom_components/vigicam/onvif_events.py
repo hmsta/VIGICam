@@ -40,6 +40,10 @@ RESUBSCRIBE_DELAY_S = 15   # backoff between subscribe attempts
 TRANSPORT_RETRIES = 2
 TRANSPORT_RETRY_DELAY_S = 1
 AUTO_CLEAR_S = 15           # seconds before a detected state auto-resets
+# Compatibility trial: the C340 drops unanswered requests on reused sockets
+# while its subscription remains valid. Keep the subscription, but release each
+# HTTP connection after its response. Live verification of this workaround is pending.
+HTTP_FORCE_CLOSE = True
 
 SIGNAL_VIGICAM_OPENAPI_CONNECTION = "vigicam_openapi_connection_{}"
 SIGNAL_VIGICAM_CONNECTION = "vigicam_connection_{}"
@@ -125,11 +129,15 @@ class VIGIOnvifEvents:
         if self._task and not self._task.done():
             return
         _LOGGER.debug(
-            "ONVIF client starting camera=%s diagnostics=1 pull_timeout=%ss http_timeout=%ss "
-            "requested_lease=%s aiohttp=%s",
+            "ONVIF client starting camera=%s diagnostics=2 pull_timeout=%ss http_timeout=%ss "
+            "requested_lease=%s aiohttp=%s http_reuse=%s",
             self._ip, PULL_TIMEOUT_S, PULL_TIMEOUT_S + 5, SUBSCRIPTION_DURATION, aiohttp.__version__,
+            "disabled" if HTTP_FORCE_CLOSE else "enabled",
         )
-        self._session = aiohttp.ClientSession(trace_configs=[soap_trace_config()])
+        self._session = aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(force_close=HTTP_FORCE_CLOSE),
+            trace_configs=[soap_trace_config()],
+        )
         if not await self._subscribe():
             _LOGGER.warning(
                 "ONVIF subscribe failed for %s — retrying in the background; "
