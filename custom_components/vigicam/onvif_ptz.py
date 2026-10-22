@@ -24,9 +24,9 @@ _LOGGER = logging.getLogger(__name__)
 
 _NS = "http://www.onvif.org/ver20/ptz/wsdl"
 _ACTIONS = {
-    "ContinuousMove": f"{_NS}/PTZ/ContinuousMove",
-    "Stop":           f"{_NS}/PTZ/Stop",
-    "GotoPreset":     f"{_NS}/PTZ/GotoPreset",
+    "ContinuousMove": f"{_NS}/ContinuousMove",
+    "Stop":           f"{_NS}/Stop",
+    "GotoPreset":     f"{_NS}/GotoPreset",
 }
 _PROFILE = "profile_1"  # mainStream — consistent across all tested VIGI firmware
 

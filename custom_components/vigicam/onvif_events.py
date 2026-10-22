@@ -38,9 +38,9 @@ AUTO_CLEAR_S = 15           # seconds before a detected state auto-resets
 
 SIGNAL_VIGICAM_EVENT = "vigicam_event_{}"  # format with entry_id
 
-_CREATE_ACTION = "http://www.onvif.org/ver10/events/wsdl/EventPortType/CreatePullPointSubscription"
-_PULL_ACTION = "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/PullMessages"
-_RENEW_ACTION = "http://www.onvif.org/ver10/events/wsdl/SubscriptionManager/Renew"
+_CREATE_ACTION = "http://www.onvif.org/ver10/events/wsdl/EventPortType/CreatePullPointSubscriptionRequest"
+_PULL_ACTION = "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/PullMessagesRequest"
+_RENEW_ACTION = "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/RenewRequest"
 
 # Maps substrings found in ONVIF topic strings → event type name used by binary sensors.
 # Verified topic names from GetEventProperties on VIGI C540V + InSight S245:
