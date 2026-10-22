@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+import time
+from datetime import datetime
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -24,7 +25,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .onvif_soap import NS, OnvifError, envelope, post_soap, require_response
+from .onvif_soap import NS, OnvifError, OnvifFault, envelope, post_soap, require_response
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,13 +34,18 @@ PULL_TIMEOUT_S = 8          # camera holds connection this long if no events
 SUBSCRIPTION_DURATION = "PT1H"
 RENEW_MARGIN_S = 300        # renew 5 min before expiry
 RESUBSCRIBE_DELAY_S = 15   # backoff between subscribe attempts
+TRANSPORT_RETRIES = 2
+TRANSPORT_RETRY_DELAY_S = 1
 AUTO_CLEAR_S = 15           # seconds before a detected state auto-resets
 
+SIGNAL_VIGICAM_CONNECTION = "vigicam_connection_{}"
 SIGNAL_VIGICAM_EVENT = "vigicam_event_{}"  # format with entry_id
 
 _CREATE_ACTION = "http://www.onvif.org/ver10/events/wsdl/EventPortType/CreatePullPointSubscriptionRequest"
 _PULL_ACTION = "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/PullMessagesRequest"
 _RENEW_ACTION = "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/RenewRequest"
+_UNSUBSCRIBE_ACTION = "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest"
+_SYNC_ACTION = "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/SetSynchronizationPointRequest"
 
 # Maps substrings found in ONVIF topic strings → event type name used by binary sensors.
 # Verified topic names from GetEventProperties on VIGI C540V + InSight S245:
@@ -81,6 +87,10 @@ class VIGIOnvifEvents:
         self._sub_address: str | None = None
         self._sub_expiry: datetime | None = None
         self._reference_parameters: tuple[ET.Element, ...] = ()
+        self._expiry_deadline: float | None = None
+        self._renew_at: float | None = None
+        self._last_success: float | None = None
+        self._connected = False
         self._task: asyncio.Task | None = None
         self._session: aiohttp.ClientSession | None = None
 
@@ -88,7 +98,10 @@ class VIGIOnvifEvents:
     def is_connected(self) -> bool:
         """True when an active pull-point subscription exists."""
         return (
-            self._sub_address is not None
+            self._connected
+            and self._last_success is not None
+            and time.monotonic() - self._last_success < PULL_TIMEOUT_S + 10
+            and self._sub_address is not None
             and self._task is not None
             and not self._task.done()
         )
@@ -100,6 +113,8 @@ class VIGIOnvifEvents:
         that was rebooting when HA started left events dead until the integration was
         reloaded by hand; the loop now simply retries.
         """
+        if self._task and not self._task.done():
+            return
         self._session = aiohttp.ClientSession()
         if not await self._subscribe():
             _LOGGER.warning(
@@ -120,8 +135,13 @@ class VIGIOnvifEvents:
                 await self._task
             except asyncio.CancelledError:
                 pass
-        if self._session and not self._session.closed:
-            await self._session.close()
+        try:
+            await self._unsubscribe()
+        finally:
+            if self._session and not self._session.closed:
+                await self._session.close()
+            self._task = None
+            self._set_connected(False)
 
     # ── SOAP ─────────────────────────────────────────────────────────────────
 
@@ -161,32 +181,87 @@ class VIGIOnvifEvents:
                 raise OnvifError("Missing subscription address")
             self._sub_address = address.text.strip()
             self._reference_parameters = tuple(parameters) if parameters is not None else ()
-            self._sub_expiry = None
-            term = resp.findtext("wsnt:TerminationTime", namespaces=NS)
-            if term:
-                self._sub_expiry = datetime.fromisoformat(term.replace("Z", "+00:00"))
+            self._update_expiry(resp, "wsnt", renewed=True)
+            await self._synchronize()
             _LOGGER.debug("ONVIF subscription: %s expires %s", self._sub_address, self._sub_expiry)
             return True
         except Exception as exc:
             _LOGGER.warning("ONVIF subscribe failed for %s: %s", self._ip, exc)
+            await self._unsubscribe()
             return False
 
-    async def _renew(self) -> None:
-        if not self._sub_address:
-            return
+    def _update_expiry(self, response: ET.Element, prefix: str, *, renewed: bool = False) -> None:
+        """Translate the camera's remaining lease into a monotonic deadline."""
         try:
-            resp = await self._soap(
-                self._sub_address, _RENEW_ACTION,
-                f"<wsnt:Renew>"
-                f"<wsnt:TerminationTime>{SUBSCRIPTION_DURATION}</wsnt:TerminationTime>"
-                f"</wsnt:Renew>",
-                timeout=10,
+            current = datetime.fromisoformat(response.findtext(f"{prefix}:CurrentTime", namespaces=NS).replace("Z", "+00:00"))
+            expiry = datetime.fromisoformat(response.findtext(f"{prefix}:TerminationTime", namespaces=NS).replace("Z", "+00:00"))
+            if current.tzinfo is None or expiry.tzinfo is None:
+                raise ValueError("timestamps must include a timezone")
+            lifetime = (expiry - current).total_seconds()
+            if lifetime <= 0:
+                raise ValueError("subscription has expired")
+        except (AttributeError, ValueError) as exc:
+            raise OnvifError("Missing or invalid subscription times") from exc
+        now = time.monotonic()
+        deadline = now + lifetime
+        if renewed or expiry != self._sub_expiry or self._expiry_deadline is None:
+            self._expiry_deadline = deadline
+            # Short leases must not cause a Renew on every poll.
+            self._renew_at = deadline - min(RENEW_MARGIN_S, lifetime / 2)
+        else:
+            # Repeated responses must not continually postpone a scheduled renewal.
+            self._expiry_deadline = min(self._expiry_deadline, deadline)
+        self._sub_expiry = expiry
+
+    async def _renew(self) -> None:
+        resp = await self._soap(
+            self._sub_address, _RENEW_ACTION,
+            "<wsnt:Renew>"
+            f"<wsnt:TerminationTime>{SUBSCRIPTION_DURATION}</wsnt:TerminationTime>"
+            "</wsnt:Renew>", timeout=10,
+        )
+        require_response(resp, "wsnt:RenewResponse")
+        self._update_expiry(resp, "wsnt", renewed=True)
+        _LOGGER.debug("ONVIF subscription renewed for %s, expires %s", self._ip, self._sub_expiry)
+
+    async def _synchronize(self) -> None:
+        """Request current property states when a subscription starts."""
+        try:
+            response = await self._soap(
+                self._sub_address, _SYNC_ACTION, "<tev:SetSynchronizationPoint/>", timeout=10,
             )
-            require_response(resp, "wsnt:RenewResponse")
-            _LOGGER.debug("ONVIF subscription renewed for %s", self._ip)
+            require_response(response, "tev:SetSynchronizationPointResponse")
+        except OnvifFault as exc:
+            if not {"ActionNotSupported", "OptionalActionNotImplemented"}.intersection(exc.codes):
+                raise
+            _LOGGER.debug("ONVIF synchronization unsupported by %s: %s", self._ip, exc)
+
+    def _set_connected(self, connected: bool) -> None:
+        if self._connected == connected:
+            return
+        self._connected = connected
+        async_dispatcher_send(
+            self._hass, SIGNAL_VIGICAM_CONNECTION.format(self._entry_id), connected,
+        )
+
+    async def _unsubscribe(self) -> None:
+        """Release the remote pull point before discarding its local reference."""
+        try:
+            if self._sub_address and self._session and not self._session.closed:
+                response = await self._soap(
+                    self._sub_address, _UNSUBSCRIBE_ACTION, "<wsnt:Unsubscribe/>", timeout=5,
+                )
+                require_response(response, "wsnt:UnsubscribeResponse")
         except Exception as exc:
-            _LOGGER.warning("ONVIF renew failed for %s: %s — will re-subscribe", self._ip, exc)
+            _LOGGER.debug("ONVIF unsubscribe failed for %s: %s", self._ip, exc)
+        finally:
             self._sub_address = None
+            self._sub_expiry = None
+            self._expiry_deadline = None
+            self._renew_at = None
+            self._reference_parameters = ()
+            self._last_success = None
+            self._set_connected(False)
 
     # ── Polling ───────────────────────────────────────────────────────────────
 
@@ -200,6 +275,7 @@ class VIGIOnvifEvents:
             timeout=PULL_TIMEOUT_S + 5,
         )
         require_response(resp, "tev:PullMessagesResponse")
+        self._update_expiry(resp, "tev")
         events = []
         for notification in resp.findall("wsnt:NotificationMessage", NS):
             topic_node = notification.find("wsnt:Topic", NS)
@@ -224,46 +300,49 @@ class VIGIOnvifEvents:
         return events
 
     async def _poll_loop(self) -> None:
-        while True:
-            try:
-                # Without a subscription there is nothing to pull from: _pull() would post
-                # to a None address and raise on every pass. Re-subscribe first instead.
-                if not self._sub_address:
-                    if self._session is None or self._session.closed:
-                        self._session = aiohttp.ClientSession()
-                    if not await self._subscribe():
-                        await asyncio.sleep(RESUBSCRIBE_DELAY_S)
+        transport_failures = 0
+        try:
+            while True:
+                try:
+                    if not self._sub_address:
+                        if not await self._subscribe():
+                            await asyncio.sleep(RESUBSCRIBE_DELAY_S)
+                            continue
+                    if self._renew_at is not None and time.monotonic() >= self._renew_at:
+                        await self._renew()
+                    events = await self._pull()
+                    self._last_success = time.monotonic()
+                    self._set_connected(True)
+                    transport_failures = 0
+                    for event in events:
+                        _LOGGER.debug("ONVIF event %s: %s", self._ip, event)
+                        self._dispatch(event)
+                except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as exc:
+                    transport_failures += 1
+                    # A closed HTTP connection does not invalidate its ONVIF subscription.
+                    # aiohttp discards the broken socket; the next POST opens a new one.
+                    if (transport_failures <= TRANSPORT_RETRIES and self._sub_address
+                            and self._expiry_deadline is not None
+                            and time.monotonic() < self._expiry_deadline):
+                        _LOGGER.debug(
+                            "ONVIF transport error for %s (%s: %s); retrying existing subscription (%s/%s)",
+                            self._ip, type(exc).__name__, exc, transport_failures, TRANSPORT_RETRIES,
+                        )
+                        await asyncio.sleep(TRANSPORT_RETRY_DELAY_S)
                         continue
-
-                if (
-                    self._sub_expiry
-                    and (self._sub_expiry - datetime.now(timezone.utc)).total_seconds()
-                    < RENEW_MARGIN_S
-                ):
-                    await self._renew()
-                    if not self._sub_address and not await self._subscribe():
-                        await asyncio.sleep(RESUBSCRIBE_DELAY_S)
-                        continue
-
-                events = await self._pull()
-                for event in events:
-                    _LOGGER.debug(
-                        "ONVIF event %s: topic=%s data=%s",
-                        self._ip, event["topic"], event["data"],
-                    )
-                    self._dispatch(event)
-
-            except asyncio.CancelledError:
-                return
-            except Exception as exc:
-                _LOGGER.warning(
-                    "ONVIF poll error for %s: %s — re-subscribing in %s s",
-                    self._ip, exc, RESUBSCRIBE_DELAY_S,
-                )
-                # Drop the subscription and let the top of the loop rebuild it, so a
-                # failed re-subscribe backs off instead of falling straight into _pull().
-                self._sub_address = None
-                await asyncio.sleep(RESUBSCRIBE_DELAY_S)
+                    _LOGGER.warning("ONVIF transport failed for %s: %s: %s", self._ip, type(exc).__name__, exc)
+                    await self._unsubscribe()
+                    transport_failures = 0
+                    await asyncio.sleep(RESUBSCRIBE_DELAY_S)
+                except Exception as exc:
+                    _LOGGER.warning("ONVIF poll failed for %s: %s: %s", self._ip, type(exc).__name__, exc)
+                    await self._unsubscribe()
+                    transport_failures = 0
+                    await asyncio.sleep(RESUBSCRIBE_DELAY_S)
+        except asyncio.CancelledError:
+            return
+        finally:
+            self._set_connected(False)
 
     def _dispatch(self, event: dict[str, Any]) -> None:
         topic = event["topic"]

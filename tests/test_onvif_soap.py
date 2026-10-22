@@ -78,6 +78,7 @@ async def test_transport_sends_matching_action_and_checks_fault(component):
 async def test_subscription_reference_and_parameters(component):
     events = component("onvif_events")
     client = events.VIGIOnvifEvents(None, "camera", "user", "password", "entry")
+    client._synchronize = AsyncMock()
     client._soap = AsyncMock(return_value=ET.fromstring(f'''
         <v:CreatePullPointSubscriptionResponse xmlns:v="{EVENTS}" xmlns:a="{WSA}" xmlns:n="{WSNT}">
           <v:SubscriptionReference><a:Address>http://camera:1040/events</a:Address>
@@ -99,6 +100,8 @@ async def test_alternate_prefixes_reordered_attributes_and_sections(component):
     client = events.VIGIOnvifEvents(None, "camera", "user", "password", "entry")
     client._soap = AsyncMock(return_value=ET.fromstring(f'''
         <v:PullMessagesResponse xmlns:v="{EVENTS}" xmlns:n="{WSNT}" xmlns:t="{TT}">
+          <v:CurrentTime>2026-10-22T00:00:00Z</v:CurrentTime>
+          <v:TerminationTime>2026-10-22T01:00:00Z</v:TerminationTime>
           <n:NotificationMessage xmlns:unused="urn:unused">
             <n:Topic>topic:RuleEngine/topic:CellMotionDetector/topic:Motion</n:Topic>
             <n:Message><t:Message PropertyOperation="Changed">
