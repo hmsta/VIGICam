@@ -15,17 +15,16 @@ Pull calls must go to that subscription address, not the main service URL.
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import logging
-import os
-import re
 from datetime import datetime, timezone
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+
+from .onvif_soap import NS, OnvifError, envelope, post_soap, require_response
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,6 +80,7 @@ class VIGIOnvifEvents:
         self._entry_id = entry_id
         self._sub_address: str | None = None
         self._sub_expiry: datetime | None = None
+        self._reference_parameters: tuple[ET.Element, ...] = ()
         self._task: asyncio.Task | None = None
         self._session: aiohttp.ClientSession | None = None
 
@@ -126,52 +126,13 @@ class VIGIOnvifEvents:
     # ── SOAP ─────────────────────────────────────────────────────────────────
 
     def _envelope(self, url: str, action: str, body: str) -> str:
-        created = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        nonce_bytes = os.urandom(16)
-        nonce_b64 = base64.b64encode(nonce_bytes).decode()
-        # SHA1(nonce_bytes + created_utf8 + raw_password_utf8)
-        digest = base64.b64encode(
-            hashlib.sha1(
-                nonce_bytes + created.encode() + self._password.encode()
-            ).digest()
-        ).decode()
-        return (
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<SOAP-ENV:Envelope'
-            ' xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope"'
-            ' xmlns:wsa5="http://www.w3.org/2005/08/addressing"'
-            ' xmlns:tev="http://www.onvif.org/ver10/events/wsdl"'
-            ' xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"'
-            ' xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"'
-            ' xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">'
-            "<SOAP-ENV:Header>"
-            '<wsse:Security SOAP-ENV:mustUnderstand="1">'
-            "<wsse:UsernameToken>"
-            f"<wsse:Username>{self._username}</wsse:Username>"
-            '<wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">'
-            f"{digest}</wsse:Password>"
-            '<wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">'
-            f"{nonce_b64}</wsse:Nonce>"
-            f"<wsu:Created>{created}</wsu:Created>"
-            "</wsse:UsernameToken>"
-            "</wsse:Security>"
-            f'<wsa5:Action SOAP-ENV:mustUnderstand="1">{action}</wsa5:Action>'
-            f'<wsa5:To SOAP-ENV:mustUnderstand="1">{url}</wsa5:To>'
-            "</SOAP-ENV:Header>"
-            f"<SOAP-ENV:Body>{body}</SOAP-ENV:Body>"
-            "</SOAP-ENV:Envelope>"
-        )
+        parameters = self._reference_parameters if url == self._sub_address else ()
+        return envelope(url, action, body, self._username, self._password, parameters)
 
-    async def _soap(self, url: str, action: str, body: str, timeout: int = 15) -> str:
-        envelope = self._envelope(url, action, body)
-        t = aiohttp.ClientTimeout(total=timeout)
-        async with self._session.post(
-            url,
-            data=envelope.encode(),
-            headers={"Content-Type": "application/soap+xml; charset=utf-8"},
-            timeout=t,
-        ) as resp:
-            return await resp.text()
+    async def _soap(self, url: str, action: str, body: str, timeout: int = 15) -> ET.Element:
+        return await post_soap(
+            self._session, url, action, self._envelope(url, action, body), timeout
+        )
 
     # ── Subscription ─────────────────────────────────────────────────────────
 
@@ -185,19 +146,25 @@ class VIGIOnvifEvents:
                 "</tev:CreatePullPointSubscription>",
                 timeout=10,
             )
-            addr = re.search(r"<wsa5?:Address>([^<]+)</wsa5?:Address>", resp)
-            if not addr:
-                _LOGGER.debug("ONVIF subscribe response: %s", resp[:500])
-                return False
-            self._sub_address = addr.group(1).strip()
-            term = re.search(r"<wsnt:TerminationTime>([^<]+)</wsnt:TerminationTime>", resp)
+            require_response(resp, "tev:CreatePullPointSubscriptionResponse")
+            reference = resp.find("tev:SubscriptionReference", NS)
+            if reference is None:
+                raise OnvifError("Missing subscription endpoint reference")
+            address = None
+            parameters = None
+            for prefix in ("wsa5", "wsa"):
+                address = reference.find(f"{prefix}:Address", NS)
+                if address is not None:
+                    parameters = reference.find(f"{prefix}:ReferenceParameters", NS)
+                    break
+            if address is None or not (address.text or "").strip():
+                raise OnvifError("Missing subscription address")
+            self._sub_address = address.text.strip()
+            self._reference_parameters = tuple(parameters) if parameters is not None else ()
+            self._sub_expiry = None
+            term = resp.findtext("wsnt:TerminationTime", namespaces=NS)
             if term:
-                try:
-                    self._sub_expiry = datetime.fromisoformat(
-                        term.group(1).replace("Z", "+00:00")
-                    )
-                except ValueError:
-                    self._sub_expiry = None
+                self._sub_expiry = datetime.fromisoformat(term.replace("Z", "+00:00"))
             _LOGGER.debug("ONVIF subscription: %s expires %s", self._sub_address, self._sub_expiry)
             return True
         except Exception as exc:
@@ -208,13 +175,14 @@ class VIGIOnvifEvents:
         if not self._sub_address:
             return
         try:
-            await self._soap(
+            resp = await self._soap(
                 self._sub_address, _RENEW_ACTION,
                 f"<wsnt:Renew>"
                 f"<wsnt:TerminationTime>{SUBSCRIPTION_DURATION}</wsnt:TerminationTime>"
                 f"</wsnt:Renew>",
                 timeout=10,
             )
+            require_response(resp, "wsnt:RenewResponse")
             _LOGGER.debug("ONVIF subscription renewed for %s", self._ip)
         except Exception as exc:
             _LOGGER.warning("ONVIF renew failed for %s: %s — will re-subscribe", self._ip, exc)
@@ -231,17 +199,28 @@ class VIGIOnvifEvents:
             "</tev:PullMessages>",
             timeout=PULL_TIMEOUT_S + 5,
         )
+        require_response(resp, "tev:PullMessagesResponse")
         events = []
-        for msg in re.findall(
-            r"<wsnt:NotificationMessage>(.*?)</wsnt:NotificationMessage>",
-            resp, re.DOTALL,
-        ):
-            topic_m = re.search(r"<wsnt:Topic[^>]*>(.*?)</wsnt:Topic>", msg, re.DOTALL)
-            if not topic_m:
+        for notification in resp.findall("wsnt:NotificationMessage", NS):
+            topic_node = notification.find("wsnt:Topic", NS)
+            message = notification.find("wsnt:Message/tt:Message", NS)
+            if topic_node is None or message is None:
                 continue
-            topic = re.sub(r"\s+", "", topic_m.group(1))
-            items = dict(re.findall(r'<tt:SimpleItem Name="([^"]+)" Value="([^"]+)"', msg))
-            events.append({"topic": topic, "data": items})
+            topic = "".join(topic_node.itertext()).strip()
+            if not topic:
+                continue
+            sections = {}
+            for section in ("Source", "Key", "Data"):
+                sections[section.lower()] = {
+                    item.attrib["Name"]: item.attrib["Value"]
+                    for item in message.findall(f"tt:{section}/tt:SimpleItem", NS)
+                    if "Name" in item.attrib and "Value" in item.attrib
+                }
+            events.append({
+                "topic": topic,
+                "operation": message.get("PropertyOperation"),
+                **sections,
+            })
         return events
 
     async def _poll_loop(self) -> None:
@@ -310,7 +289,8 @@ class VIGIOnvifEvents:
 
         # The ONVIF Source block identifies which detection zone fired.
         # TP-Link cameras put this in a "Rule" SimpleItem (e.g. "Area1", "Line1").
-        area: str | None = data.get("Rule") or data.get("RuleName") or data.get("RuleRegionID")
+        source = event.get("source", {})
+        area: str | None = source.get("Rule") or source.get("RuleName") or source.get("RuleRegionID")
 
         async_dispatcher_send(
             self._hass,
