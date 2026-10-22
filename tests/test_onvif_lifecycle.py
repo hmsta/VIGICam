@@ -22,6 +22,7 @@ def client(component):
     client = events.VIGIOnvifEvents(None, "camera", "user", "password", "entry")
     client._session = MagicMock(closed=False)
     client._session.close = AsyncMock()
+    client._synchronize = AsyncMock()
     client._sub_address = "http://camera:1040/events"
     client._update_expiry(timed_response(), "wsnt")
     return client
@@ -68,6 +69,7 @@ async def test_disconnect_retries_same_subscription(component, client, monkeypat
     assert client._sub_address == "http://camera:1040/events"
     client._subscribe.assert_not_awaited()
     client._unsubscribe.assert_not_awaited()
+    client._synchronize.assert_awaited_once()
     sleep.assert_awaited_once_with(events.TRANSPORT_RETRY_DELAY_S)
 
 

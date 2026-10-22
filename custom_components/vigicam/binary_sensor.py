@@ -28,7 +28,9 @@ from homeassistant.helpers.event import async_call_later
 
 from .const import CONF_FEATURE_DETECTION_EVENTS, DEFAULT_FEATURE_DETECTION_EVENTS, DOMAIN
 from .entity import VIGIEntity
-from .onvif_events import AUTO_CLEAR_S, SIGNAL_VIGICAM_CONNECTION, SIGNAL_VIGICAM_EVENT
+from .onvif_events import (
+    AUTO_CLEAR_S, SIGNAL_VIGICAM_CONNECTION, SIGNAL_VIGICAM_EVENT, SIGNAL_VIGICAM_OPENAPI_CONNECTION,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -284,6 +286,7 @@ class VIGIEventBinarySensor(VIGIEntity, BinarySensorEntity):
         self._unsub_dispatchers = [
             async_dispatcher_connect(self.hass, SIGNAL_VIGICAM_EVENT.format(entry_id), self._handle_event),
             async_dispatcher_connect(self.hass, SIGNAL_VIGICAM_CONNECTION.format(entry_id), self._handle_connection),
+            async_dispatcher_connect(self.hass, SIGNAL_VIGICAM_OPENAPI_CONNECTION.format(entry_id), self._handle_openapi_connection),
         ]
 
     async def async_will_remove_from_hass(self) -> None:
@@ -300,21 +303,35 @@ class VIGIEventBinarySensor(VIGIEntity, BinarySensorEntity):
         if not super().available:
             return False
         event_type = self.entity_description.event_type
-        key = "openapi_events" if event_type in {d.event_type for d in OPENAPI_BINARY_SENSORS} else "onvif_events"
-        listener = self._entry_data.get(key)
-        return listener is not None and listener.is_connected
+        onvif = self._entry_data.get("onvif_events")
+        openapi = self._entry_data.get("openapi_events")
+        openapi_available = openapi is not None and openapi.is_connected and openapi.provides(event_type)
+        if event_type in {d.event_type for d in OPENAPI_BINARY_SENSORS}:
+            return openapi_available
+        return bool((onvif is not None and onvif.is_connected) or openapi_available)
 
     @callback
     def _handle_connection(self, connected: bool) -> None:
+        if connected and self.entity_description.event_type not in {d.event_type for d in OPENAPI_BINARY_SENSORS}:
+            self._clear_producer("openapi")
         if not connected:
             # A new subscription will send fresh Initialized properties. Never
             # carry a possibly stale True/False value across a subscription gap.
-            for source_id in list(self._states):
-                if source_id[0] == "onvif":
-                    self._remove_source(source_id)
-            self._is_on = any(self._states.values()) if self._states else None
-            self._update_areas()
+            self._clear_producer("onvif")
         self.async_write_ha_state()
+
+    @callback
+    def _handle_openapi_connection(self, connected: bool) -> None:
+        if not connected:
+            self._clear_producer("openapi")
+        self.async_write_ha_state()
+
+    def _clear_producer(self, producer: str) -> None:
+        for source_id in list(self._states):
+            if source_id[0] == producer:
+                self._remove_source(source_id)
+        self._is_on = any(self._states.values()) if self._states else None
+        self._update_areas()
 
     def _remove_source(self, source_id: tuple) -> None:
         if cancel := self._clear_cancels.pop(source_id, None):

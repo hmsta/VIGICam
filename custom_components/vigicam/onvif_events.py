@@ -38,6 +38,7 @@ TRANSPORT_RETRIES = 2
 TRANSPORT_RETRY_DELAY_S = 1
 AUTO_CLEAR_S = 15           # seconds before a detected state auto-resets
 
+SIGNAL_VIGICAM_OPENAPI_CONNECTION = "vigicam_openapi_connection_{}"
 SIGNAL_VIGICAM_CONNECTION = "vigicam_connection_{}"
 SIGNAL_VIGICAM_EVENT = "vigicam_event_{}"  # format with entry_id
 
@@ -318,6 +319,10 @@ class VIGIOnvifEvents:
                             continue
                     if self._renew_at is not None and time.monotonic() >= self._renew_at:
                         await self._renew()
+                    if transport_failures:
+                        # A lost reply may have contained a state change. Obtain a
+                        # fresh property snapshot before trusting event states again.
+                        await self._synchronize()
                     events = await self._pull()
                     self._last_success = time.monotonic()
                     self._set_connected(True)
@@ -326,6 +331,7 @@ class VIGIOnvifEvents:
                         _LOGGER.debug("ONVIF event %s: %s", self._ip, event)
                         self._dispatch(event)
                 except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as exc:
+                    self._set_connected(False)
                     transport_failures += 1
                     # A closed HTTP connection does not invalidate its ONVIF subscription.
                     # aiohttp discards the broken socket; the next POST opens a new one.

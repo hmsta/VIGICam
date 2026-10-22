@@ -8,7 +8,8 @@ sensor entities handle them without modification.
 ONVIF handles: Motion, Person, Tamper, Intrusion, LineCrossing, SmartDetection.
 subscribeMsg handles: Vehicle, AudioAnomaly, Loitering, SceneChange,
 ObjectLeftTaken, AreaEntry, AreaExit — types that ONVIF bundles together as
-the SmartDetection catch-all.
+the SmartDetection catch-all. Shared detection notifications are also used as
+a fallback while ONVIF is unavailable.
 
 Note: msg_push_enabled must be "on" for each detection type (set per camera
 in the detection switch settings). The integration checks and enables these
@@ -27,11 +28,12 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .onvif_events import SIGNAL_VIGICAM_EVENT
+from .onvif_events import SIGNAL_VIGICAM_EVENT, SIGNAL_VIGICAM_OPENAPI_CONNECTION
 from .openapi import VIGIOpenAPIError
 
 if TYPE_CHECKING:
     from .openapi import VIGIOpenAPI
+    from .onvif_events import VIGIOnvifEvents
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,8 +41,8 @@ _LOGGER = logging.getLogger(__name__)
 _HEARTBEAT_TIMEOUT = 45
 
 # Maps OpenAPI event_type strings → internal type strings used by binary sensors.
-# None = handled by ONVIF; suppress debug noise but don't dispatch.
-_EVENT_TYPE_MAP: dict[str, str | None] = {
+# Shared types prefer ONVIF properties over OpenAPI event pulses.
+_EVENT_TYPE_MAP: dict[str, str] = {
     "VehicleDetection":      "vehicle",
     "AudioAnomalyDetection": "audio_anomaly",
     "LoiterDetection":       "loitering",
@@ -48,13 +50,15 @@ _EVENT_TYPE_MAP: dict[str, str | None] = {
     "DropAndTakeDetection":  "object_left_taken",
     "AreaEntryDetection":    "area_entry",
     "AreaLeaveDetection":    "area_exit",
-    # Received from subscribeMsg but handled by ONVIF — mapped to None.
-    "MotionDetection":       None,
-    "PeopleDetection":       None,
-    "TamperDetection":       None,
-    "CrossLineDetection":    None,
-    "InvasionDetection":     None,
+    # Received from subscribeMsg and used when ONVIF is unavailable.
+    "MotionDetection":       "motion",
+    "PeopleDetection":       "person",
+    "TamperDetection":       "tamper",
+    "CrossLineDetection":    "line_cross",
+    "InvasionDetection":     "intrusion",
 }
+
+_SHARED_TYPES = {"motion", "person", "tamper", "line_cross", "intrusion"}
 
 # Detection types we ensure have msg_push_enabled="on" on first connection.
 # Format: (getter_method, setter_method)
@@ -73,11 +77,15 @@ class VIGIOpenAPIEventListener:
     """Persistent subscribeMsg connection for a single VIGI camera."""
 
     def __init__(
-        self, hass: HomeAssistant, openapi: "VIGIOpenAPI", entry_id: str
+        self, hass: HomeAssistant, openapi: "VIGIOpenAPI", entry_id: str,
+        onvif: "VIGIOnvifEvents | None" = None,
     ) -> None:
         self._hass = hass
         self._openapi = openapi
         self._entry_id = entry_id
+        self._onvif = onvif
+        self._seen_types: set[str] = set()
+        self._connected = False
         self._task: asyncio.Task | None = None
         self._msg_push_initialised = False
         self._last_message: float | None = None
@@ -87,6 +95,17 @@ class VIGIOpenAPIEventListener:
         return (self._task is not None and not self._task.done()
                 and self._last_message is not None
                 and time.monotonic() - self._last_message < _HEARTBEAT_TIMEOUT)
+
+    def provides(self, event_type: str) -> bool:
+        """Shared fallback availability requires evidence that this camera emits it."""
+        return event_type in self._seen_types or event_type in set(_EVENT_TYPE_MAP.values()) - _SHARED_TYPES
+
+    def _set_connected(self, connected: bool) -> None:
+        self._last_message = time.monotonic() if connected else None
+        if connected == self._connected:
+            return
+        self._connected = connected
+        async_dispatcher_send(self._hass, SIGNAL_VIGICAM_OPENAPI_CONNECTION.format(self._entry_id), connected)
 
     async def async_start(self) -> None:
         self._task = self._hass.async_create_background_task(
@@ -101,6 +120,7 @@ class VIGIOpenAPIEventListener:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        self._set_connected(False)
 
     # ── Main loop ─────────────────────────────────────────────────────────────
 
@@ -114,10 +134,10 @@ class VIGIOpenAPIEventListener:
                 await self._connect_and_stream()
                 backoff = 5
             except asyncio.CancelledError:
-                self._last_message = None
+                self._set_connected(False)
                 return
             except Exception as exc:
-                self._last_message = None
+                self._set_connected(False)
                 _LOGGER.warning(
                     "OpenAPI event stream dropped for %s: %s — reconnecting in %ds",
                     self._openapi._ip, exc, backoff,
@@ -196,7 +216,7 @@ class VIGIOpenAPIEventListener:
                 continue
 
             if "Heartbeat" in data or "event_type" in data:
-                self._last_message = time.monotonic()
+                self._set_connected(True)
 
             if "Heartbeat" in data:
                 _LOGGER.debug("OpenAPI heartbeat from %s", self._openapi._ip)
@@ -223,11 +243,15 @@ class VIGIOpenAPIEventListener:
                     event_type, self._openapi._ip,
                 )
             return
+        self._seen_types.add(mapped)
+        if mapped in _SHARED_TYPES and self._onvif is not None and self._onvif.is_connected:
+            return
         _LOGGER.debug(
             "OpenAPI event: %s → %s on %s", event_type, mapped, self._openapi._ip
         )
         async_dispatcher_send(
             self._hass,
             SIGNAL_VIGICAM_EVENT.format(self._entry_id),
-            {"type": mapped, "active": True, "area": area},
+            {"type": mapped, "active": True, "area": area, "producer": "openapi",
+             "source_id": (event_type, area), "is_property": False},
         )
