@@ -79,6 +79,7 @@ async def test_subscription_reference_and_parameters(component):
     events = component("onvif_events")
     client = events.VIGIOnvifEvents(None, "camera", "user", "password", "entry")
     client._synchronize = AsyncMock()
+    client._service_url = "http://camera/events"
     client._soap = AsyncMock(return_value=ET.fromstring(f'''
         <v:CreatePullPointSubscriptionResponse xmlns:v="{EVENTS}" xmlns:a="{WSA}" xmlns:n="{WSNT}">
           <v:SubscriptionReference><a:Address>http://camera:1040/events</a:Address>

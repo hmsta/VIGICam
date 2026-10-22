@@ -25,7 +25,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .onvif_soap import NS, OnvifError, OnvifFault, envelope, post_soap, require_response
+from .onvif_soap import NS, OnvifError, OnvifFault, discover_services, envelope, post_soap, require_response
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,6 +84,7 @@ class VIGIOnvifEvents:
         self._username = username
         self._password = password
         self._entry_id = entry_id
+        self._service_url: str | None = None
         self._sub_address: str | None = None
         self._sub_expiry: datetime | None = None
         self._reference_parameters: tuple[ET.Element, ...] = ()
@@ -158,7 +159,14 @@ class VIGIOnvifEvents:
 
     async def _subscribe(self) -> bool:
         try:
-            url = ONVIF_SERVICE_URL.format(self._ip)
+            if self._service_url is None:
+                services = await discover_services(
+                    self._session, ONVIF_SERVICE_URL.format(self._ip), self._username, self._password,
+                )
+                self._service_url = services.get("Events")
+                if not self._service_url:
+                    raise OnvifError("Camera does not advertise an ONVIF event service")
+            url = self._service_url
             resp = await self._soap(
                 url, _CREATE_ACTION,
                 "<tev:CreatePullPointSubscription>"

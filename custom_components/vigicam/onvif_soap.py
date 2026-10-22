@@ -117,3 +117,26 @@ async def post_soap(
         allow_redirects=False,
     ) as response:
         return parse_response(await response.text(), response.status)
+
+
+async def discover_services(
+    session: aiohttp.ClientSession, device_url: str, username: str, password: str,
+) -> dict[str, str]:
+    """Use camera-advertised endpoints instead of assuming a unified service."""
+    action = f"{NS['tds']}/GetCapabilities"
+    body = "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>"
+    try:
+        response = await post_soap(
+            session, device_url, action, envelope(device_url, action, body, username, password), 10,
+        )
+    except OnvifFault as exc:
+        if not {"ActionNotSupported", "OptionalActionNotImplemented"}.intersection(exc.codes):
+            raise
+        # Older VIGI firmware exposes one endpoint but may lack discovery.
+        return {name: device_url for name in ("Events", "Media", "PTZ")}
+    require_response(response, "tds:GetCapabilitiesResponse")
+    return {
+        name: address.strip()
+        for name in ("Events", "Media", "PTZ")
+        if (address := response.findtext(f"tds:Capabilities/tt:{name}/tt:XAddr", namespaces=NS))
+    }
