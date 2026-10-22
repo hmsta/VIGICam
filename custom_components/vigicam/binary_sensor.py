@@ -312,9 +312,10 @@ class VIGIEventBinarySensor(VIGIEntity, BinarySensorEntity):
 
     @callback
     def _handle_connection(self, connected: bool) -> None:
-        if connected and self.entity_description.event_type not in {d.event_type for d in OPENAPI_BINARY_SENSORS}:
+        onvif_type = self.entity_description.event_type not in {d.event_type for d in OPENAPI_BINARY_SENSORS}
+        if connected and onvif_type:
             self._clear_producer("openapi")
-        if not connected:
+        if not connected and onvif_type:
             # A new subscription will send fresh Initialized properties. Never
             # carry a possibly stale True/False value across a subscription gap.
             self._clear_producer("onvif")
@@ -322,7 +323,12 @@ class VIGIEventBinarySensor(VIGIEntity, BinarySensorEntity):
 
     @callback
     def _handle_openapi_connection(self, connected: bool) -> None:
-        if not connected:
+        onvif = self._entry_data.get("onvif_events")
+        if not connected and (
+            self.entity_description.event_type in {d.event_type for d in OPENAPI_BINARY_SENSORS}
+            or onvif is None or not onvif.is_connected
+            or any(source_id[0] == "openapi" for source_id in self._states)
+        ):
             self._clear_producer("openapi")
         self.async_write_ha_state()
 

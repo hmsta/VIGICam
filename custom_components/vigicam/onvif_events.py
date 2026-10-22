@@ -9,7 +9,7 @@ Auth note: VIGI cameras require WS-Security PasswordDigest where the digest
 is SHA1(nonce + created + raw_password). Using SHA1(password) first — as some
 libraries do — produces NotAuthorized on these cameras.
 
-Subscription address is returned by the camera on port 1024, not port 80.
+The camera returns a dedicated subscription address, often on a dynamic port.
 Pull calls must go to that subscription address, not the main service URL.
 """
 from __future__ import annotations
@@ -380,8 +380,10 @@ class VIGIOnvifEvents:
         if operation == "Deleted":
             active = False
         else:
+            has_state_field = False
             for key, value in data.items():
                 if key.startswith("Is") or key in ("State", "LogicalState", "Value"):
+                    has_state_field = True
                     if value.strip().lower() in ("true", "1"):
                         active = True
                     elif value.strip().lower() in ("false", "0"):
@@ -389,7 +391,7 @@ class VIGIOnvifEvents:
                     if active is not None:
                         break
             if active is None:
-                if operation is not None:
+                if operation is not None or has_state_field:
                     # A missing/unknown property value is not an active detection.
                     _LOGGER.debug("Ignoring property without a boolean state: %s", event)
                     return

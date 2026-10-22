@@ -22,6 +22,24 @@ def test_property_dispatch_preserves_false_and_deletion(component, monkeypatch):
     send.reset_mock()
     client._dispatch({**event, "data": {"IsMotion": "unknown"}})
     send.assert_not_called()
+    client._dispatch({**event, "data": {"IsMotion": "unknown"}, "operation": None})
+    send.assert_not_called()
+
+
+def test_openapi_disconnect_does_not_erase_known_onvif_off(sensor):
+    sensor._handle_event(event("A", operation="Deleted"))
+    assert sensor.is_on is False
+    sensor._handle_openapi_connection(False)
+    assert sensor.is_on is False
+
+
+def test_onvif_disconnect_does_not_erase_openapi_pulse_state(sensor_module):
+    description = next(d for d in sensor_module.OPENAPI_BINARY_SENSORS if d.event_type == "vehicle")
+    sensor = sensor_module.VIGIEventBinarySensor(SimpleNamespace(last_update_success=True),
+        {"entry_id": "entry"}, description)
+    sensor._is_on = False
+    sensor._handle_connection(False)
+    assert sensor.is_on is False
 
 
 @pytest.fixture

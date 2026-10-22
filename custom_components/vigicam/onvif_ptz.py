@@ -1,7 +1,6 @@
 """ONVIF PTZ client for VIGI cameras.
 
-Provides ContinuousMove, Stop and GotoPreset via the ONVIF PTZ service
-(same endpoint as events, http://{ip}:80/onvif/service).
+Provides ContinuousMove, Stop and GotoPreset via the advertised ONVIF PTZ service.
 
 Auth: same WS-Security PasswordDigest as onvif_events.py —
 SHA1(nonce_bytes + created_utf8 + raw_password_utf8).
