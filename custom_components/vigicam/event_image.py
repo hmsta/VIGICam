@@ -318,10 +318,13 @@ async def fetch_latest_event_image(
 
     frame = frames[0]
     ssl_ctx = _make_ssl_ctx()
-    h264 = await _ws_download_h264(
-        ip, username, password, ssl_ctx,
-        frame["file_id"], frame["start_time"],
-    )
+    if camera.sd_lock.locked():
+        return None
+    async with camera.sd_lock:
+        h264 = await _ws_download_h264(
+            ip, username, password, ssl_ctx,
+            frame["file_id"], frame["start_time"],
+        )
     if not h264:
         return None
 

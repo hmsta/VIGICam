@@ -92,6 +92,7 @@ def _options_schema(current: dict, suggest_frigate_defaults: bool = False) -> vo
         detection_default = current.get(CONF_FEATURE_DETECTION_EVENTS, DEFAULT_FEATURE_DETECTION_EVENTS)
 
     return vol.Schema({
+        vol.Optional("enable_recordings", default=current.get("enable_recordings", False)): bool,
         vol.Required(CONF_FEATURE_CAMERA_STREAM, default=stream_default): bool,
         vol.Required(
             CONF_STREAM_USE_MAIN,

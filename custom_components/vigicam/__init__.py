@@ -37,6 +37,7 @@ from .onvif_events import VIGIOnvifEvents
 from .onvif_ptz import DEFAULT_SPEED, VIGIOnvifPtz
 from .openapi import VIGIOpenAPI, try_openapi
 from .openapi_events import VIGIOpenAPIEventListener
+from .recording_http import DATA_KEY as RECORDINGS_KEY, async_attach_recordings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,25 +95,8 @@ def _cleanup_stale_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
             registry.async_remove(reg_entry.entity_id)
 
 
-async def _raise_sd_card_repair(hass: HomeAssistant, entry: ConfigEntry, camera_name: str) -> None:
-    """Create a Repairs issue when the SD card disappears at runtime."""
-    try:
-        from homeassistant.helpers.issue_registry import IssueSeverity, async_create_issue
-        async_create_issue(
-            hass,
-            DOMAIN,
-            f"{REPAIRS_SD_CARD_MISSING}_{entry.entry_id}",
-            is_fixable=False,
-            severity=IssueSeverity.WARNING,
-            translation_key=REPAIRS_SD_CARD_MISSING,
-            translation_placeholders={"camera_name": camera_name},
-        )
-    except Exception as exc:  # noqa: BLE001
-        _LOGGER.debug("Could not create SD card repair issue: %s", exc)
-
-
 async def _clear_sd_card_repair(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Delete the SD card repair issue when the card is reinserted."""
+    """Retire repair issues created by the old reachability/removal heuristic."""
     try:
         from homeassistant.helpers.issue_registry import async_delete_issue
         async_delete_issue(hass, DOMAIN, f"{REPAIRS_SD_CARD_MISSING}_{entry.entry_id}")
@@ -809,9 +793,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     has_sd_card = _detect_sd_card(coordinator.data.get("storage", {}))
     coordinator.has_sd_card = has_sd_card
 
-    # Clear any stale SD card repair issue if the card is now present.
-    if has_sd_card:
-        await _clear_sd_card_repair(hass, entry)
+    # Storage reachability is not evidence of removal. Retire this repair;
+    # availability belongs in the entities, without automatic reloads.
+    await _clear_sd_card_repair(hass, entry)
 
     camera_name = (
         device_info.get("dev_name") or device_info.get("alias") or ip
@@ -866,36 +850,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry_data
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    if want_detection:
-        await onvif_events.async_start()
+    try:
+        await async_attach_recordings(hass, entry, camera_api, device_info)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        if want_detection:
+            await onvif_events.async_start()
+            if openapi_events:
+                await openapi_events.async_start()
+    except Exception:
+        if registry := hass.data.get(RECORDINGS_KEY):
+            await registry.detach(entry.entry_id)
+        await onvif_events.async_stop()
         if openapi_events:
-            await openapi_events.async_start()
-
-    # Watch for SD card transitions during normal operation.
-    _prev_sd: dict[str, bool] = {"has_sd": has_sd_card}
-
-    @callback
-    def _on_coordinator_update() -> None:
-        now_has_sd = coordinator.has_sd_card
-        was_has_sd = _prev_sd["has_sd"]
-        if was_has_sd == now_has_sd:
-            return
-        _prev_sd["has_sd"] = now_has_sd
-        if not now_has_sd:
-            _LOGGER.info("VIGICam: SD card removed from %s — raising repair notice", ip)
-            hass.async_create_task(
-                _raise_sd_card_repair(hass, entry, camera_name)
-            )
-        else:
-            _LOGGER.info("VIGICam: SD card reinserted in %s — scheduling reload", ip)
-            hass.async_create_task(_clear_sd_card_repair(hass, entry))
-            hass.async_create_task(
-                hass.config_entries.async_schedule_reload(entry.entry_id)
-            )
-
-    entry_data["_sd_unsub"] = coordinator.async_add_listener(_on_coordinator_update)
+            await openapi_events.async_stop()
+        if onvif_ptz:
+            await onvif_ptz.close()
+        await camera_api.close()
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        raise
 
     # Re-register a listener so options changes trigger a reload.
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
@@ -913,6 +885,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         data = hass.data[DOMAIN].pop(entry.entry_id)
+        if registry := hass.data.get(RECORDINGS_KEY):
+            await registry.detach(entry.entry_id)
         if unsub := data.get("_sd_unsub"):
             unsub()
         await data["onvif_events"].async_stop()

@@ -207,7 +207,7 @@ class VIGICapabilityBinarySensor(VIGIEntity, BinarySensorEntity):
 
     State is set once at startup from entry_data (static capabilities) or read
     live from coordinator.has_sd_card (SD card, which can be inserted/removed).
-    On = detected / available.  Off = not detected / unavailable.
+    On = detected. Missing storage data is unavailable, not removal.
     """
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -238,6 +238,10 @@ class VIGICapabilityBinarySensor(VIGIEntity, BinarySensorEntity):
         self.async_write_ha_state()
 
     @property
+    def available(self) -> bool:
+        return super().available and (self._desc.key != "cap_sd_card" or self.coordinator.sd_presence_known)
+
+    @property
     def is_on(self) -> bool:
         if self._desc.key == "cap_sd_card":
             return self.coordinator.has_sd_card
@@ -259,6 +263,11 @@ class VIGIBinarySensor(VIGIEntity, BinarySensorEntity):
     @property
     def _unique_id_suffix(self) -> str:
         return self.entity_description.key
+
+    @property
+    def available(self) -> bool:
+        return super().available and (self.entity_description.key != "loop_recording" or
+                                     "loop_record_status" in (self.coordinator.data or {}).get("storage", {}))
 
     @property
     def is_on(self) -> bool | None:

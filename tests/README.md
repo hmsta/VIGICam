@@ -8,11 +8,71 @@ responses and minimal Home Assistant boundary stubs. They do not require camera
 credentials, import private captures, or start Home Assistant. They do not replace
 a live Home Assistant and camera compatibility test.
 
+## Recordings viewer tests
+
+To open the interactive layout preview, run `node tests/frontend/serve.cjs`
+from the repository folder and open <http://127.0.0.1:8765/>. This needs Node
+only, not Home Assistant or Playwright. Stop the server with Ctrl+C.
+Opening `tests/frontend/preview.html` directly cannot load the module assets;
+it now displays launch instructions instead of an empty page. The preview
+shows synthetic metadata and has no playable camera recordings.
+
+The recording tests use synthetic catalogue/TS data and a local WebSocket
+server. They cover client-ID reuse and uncertain allocation, ownership,
+cancelled cleanup, unconfirmed stop, duplicate physical entries, HA permission
+boundaries, DST, bounded search, timestamp mismatches, and storage outages.
+They never connect to a configured camera.
+
+For the card, install Playwright 1.62.1 in `tests/frontend` and its Chromium
+browser, then run `npm test --prefix tests/frontend` from the repository
+root. Set `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome instead.
+The test serves only its fixture and frontend assets on localhost, uses fake
+camera metadata/player controls, and blocks external requests. It checks no
+autoplay, selected-only searches, remembered empty selection, common start
+time, digital zoom, pause cleanup, and a phone-sized layout. It writes preview
+PNGs to ignored `tmp/`. Camera video decoding is not exercised by this fixture.
+
+The lifecycle suite also injects decoder startup failures, late callbacks,
+delayed stop responses, out-of-order navigation and malformed saved settings.
+Backend regressions cover old-stream finalization after replacement, reload
+during cleanup, closed catalogues, malformed acknowledgements and media
+bounded media backpressure while keeping the camera stop/ack control channel
+available. Native speed validation, timestamp repair, pacing and buffered-viewer
+ownership also have regression coverage.
+
+The timeline suite checks mouse dragging and touch swipes on the event rows,
+the shared fixed playhead, event clicks, keyboard access and day boundaries.
+It verifies that dragging commits one seek on release, with no media requests
+while dragging an idle timeline and one replacement start when already playing.
+
+The gap suite checks synchronized continuation across disjoint recordings,
+waiting cameras joining without restarting other streams, cancellation during
+cleanup, uncertain-stop blocking, exact-time mode and no autoplay. It also
+measures 10-second blocks on desktop/phone in adaptive detail view and checks
+the separate camera-colored overview and enlarged click targets. Playback-control
+checks cover placement below the videos, speed persistence across clips and
+reloads, camera speed propagation, accurate timeline multiplication, acknowledged
+release before changing speed, Pause cancellation, and uncertain-release blocking.
+The browser rate stays at 1×. Native decoding is checked separately with the
+opt-in physical-camera harness; mobile compatibility remains unverified.
+
+`tail.test.cjs` decodes eight generated gray H.264 frames from a tiny synthetic
+TS fixture, checking EOF flush and the complete four-second presentation. This
+uses the real bundled decoder and covers its opt-in sparse-video tail patch.
+
+The implementation and its remaining camera-dependent checks are documented
+in [docs/RECORDINGS.md](../docs/RECORDINGS.md).
+
 `test_onvif_http.py` runs an aiohttp server on the loopback interface. It exercises
 discovery, subscription reference headers, polling, an intentional mid-request
 socket closure, synchronization, and unsubscribe through real HTTP connections.
 
 ## Camera verification
+
+Physical-camera recordings checks used a local development harness excluded
+from Git. Their results and remaining HA verification steps are documented in
+[docs/RECORDINGS.md](../docs/RECORDINGS.md). The offline pytest and synthetic
+browser suites above require no camera.
 
 1. Back up the installed integration, copy the repository's
    `custom_components/vigicam` directory into Home Assistant's

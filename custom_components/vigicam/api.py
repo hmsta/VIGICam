@@ -13,6 +13,7 @@ the pytapo library (github.com/JurajNyiri/pytapo, MIT licence).
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import ssl
@@ -31,7 +32,17 @@ class VIGIAuthError(Exception):
 
 
 class VIGIError(Exception):
-    pass
+    def __init__(self, message: str, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class VIGIClientIdError(VIGIError):
+    reason = "client_id_allocation_uncertain"
+
+
+class VIGIClientRecoveryError(VIGIError):
+    reason = "client_id_recovery_failed"
 
 
 class VIGICamera:
@@ -46,6 +57,12 @@ class VIGICamera:
         self._username = username
         self._password = password
         self._stok: str | None = None
+        self._auth_lock = asyncio.Lock()
+        self._client_lock = asyncio.Lock()
+        self._client_id: int | None = None
+        self._client_id_error: VIGIError | None = None
+        # Shared by SD catalogue/playback and existing event-image searches.
+        self.sd_lock = asyncio.Lock()
         self._base_url = f"https://{ip}"
         # When HA provides a session (via async_get/create_clientsession) it
         # manages that session's lifecycle — we must not close it ourselves.
@@ -80,7 +97,7 @@ class VIGICamera:
                 return await resp.json(content_type=None)
         except (aiohttp.ClientSSLError, aiohttp.ClientConnectorCertificateError):
             raise  # Let SSL errors propagate as-is so config flow can retry without SSL
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, TimeoutError) as exc:
             raise VIGIError(f"HTTP error communicating with {self._ip}: {exc}") from exc
 
     def _encrypt_password(self, nonce: str, key_b64: str) -> str:
@@ -98,15 +115,25 @@ class VIGICamera:
 
     async def authenticate(self) -> None:
         """Fetch a fresh stok session token from the camera."""
+        async with self._auth_lock:
+            await self._authenticate()
+
+    async def _ensure_authenticated(self, expired: str | None = None) -> None:
+        async with self._auth_lock:
+            if self._stok is None or self._stok == expired:
+                await self._authenticate()
+
+    async def _authenticate(self) -> None:
         enc = await self._post(
             self._base_url + "/",
             {"user_management": {"get_encrypt_info": None}, "method": "do"},
         )
         try:
             nonce = enc["data"]["nonce"]
-            key_b64 = urllib.parse.unquote(enc["data"]["key"])
+            modern_key = bool(enc["data"].get("key_2"))
+            key_b64 = urllib.parse.unquote(enc["data"]["key_2" if modern_key else "key"])
         except KeyError as exc:
-            raise VIGIAuthError(f"Unexpected encrypt_info response: {enc}") from exc
+            raise VIGIAuthError("Unexpected encrypt_info response") from exc
 
         encrypted = self._encrypt_password(nonce, key_b64)
         login = await self._post(
@@ -115,9 +142,10 @@ class VIGICamera:
                 "method": "do",
                 "login": {
                     "username": self._username,
-                    "password": encrypted,
+                    "password": urllib.parse.quote(encrypted, safe="") if modern_key else encrypted,
                     "passwdType": "md5",
                     "encrypt_type": "2",
+                    **({"keyType": "1"} if modern_key else {}),
                 },
             },
         )
@@ -136,19 +164,83 @@ class VIGICamera:
     async def _request(self, body: dict) -> dict:
         """POST to /stok=.../ds, re-authenticating once on session expiry."""
         if not self._stok:
-            await self.authenticate()
+            await self._ensure_authenticated()
 
+        used_stok = self._stok
         resp = await self._post(self._ds_url, body)
         error_code = resp.get("error_code", 0)
 
         if error_code in (-40401, -40415):  # session expired / invalid token
-            await self.authenticate()
+            await self._ensure_authenticated(used_stok)
             resp = await self._post(self._ds_url, body)
             error_code = resp.get("error_code", 0)
 
         if error_code not in (0, None):
-            raise VIGIError(f"API error {error_code} for request: {body}")
+            raise VIGIError(f"Camera API error {error_code}", code=error_code)
         return resp
+
+    async def get_client_id(self) -> int:
+        """Allocate lazily; uncertain allocation/recovery remains blocked."""
+        async with self._client_lock:
+            if self._client_id_error is not None:
+                raise self._client_id_error
+            if self._client_id is None:
+                # An interrupted allocation may already have consumed a camera
+                # slot. Latch uncertainty rather than allocate on the next poll.
+                self._client_id_error = VIGIClientIdError("Client ID allocation outcome is unknown")
+                self._client_id_state_changed()
+                try:
+                    response = await self.do("system", {"get_user_id": None})
+                except VIGIError as exc:
+                    if exc.code is not None:
+                        self._client_id_error = exc
+                        self._client_id_state_changed()
+                    raise
+                value = response.get("user_id", response.get("system", {}).get("user_id"))
+                if isinstance(value, bool) or not isinstance(value, (str, int)):
+                    raise VIGIError("Camera did not return a client ID")
+                try:
+                    client_id = int(value)
+                except ValueError as exc:
+                    raise VIGIError("Invalid camera client ID") from exc
+                if client_id < 0:
+                    raise VIGIError("Invalid camera client ID")
+                self._client_id = client_id
+                self._client_id_error = None
+                self._client_id_state_changed()
+            return self._client_id
+
+    def _client_id_state_changed(self) -> None:
+        """Persistence hook for the standalone lab's durable uncertainty journal."""
+
+    async def sd_query(self, module: str, action: str, fields: dict, *, id_field: str) -> dict:
+        """Retry a read-only SD search once after explicit EIDINVALID.
+
+        Caller must hold sd_lock for this whole operation. Playback, reserved
+        leases and uncertain cleanup retain that same lock, preventing renewal
+        while any of those may still own a camera channel. Never apply this to
+        media starts, writes, timeouts, busy errors or capacity errors.
+        """
+        if not self.sd_lock.locked():
+            raise RuntimeError("SD query requires the camera SD lock")
+        uid = await self.get_client_id()
+        try:
+            return await self.do(module, {action: {**fields, id_field: uid}})
+        except VIGIError as exc:
+            if exc.code != -71103:
+                raise
+        # The camera explicitly rejected this ID. This is not evidence of an
+        # uncertain allocation: obtain one replacement under the same SD lock.
+        self._client_id = None
+        uid = await self.get_client_id()
+        # Keep failed/cancelled retries latched even though an ID was allocated.
+        # Subsequent polls and config reloads must not allocate replacements.
+        self._client_id_error = VIGIClientRecoveryError("Client ID recovery did not complete successfully")
+        self._client_id_state_changed()
+        result = await self.do(module, {action: {**fields, id_field: uid}})
+        self._client_id_error = None
+        self._client_id_state_changed()
+        return result
 
     # ── Low-level helpers ──────────────────────────────────────────────────────
 
@@ -510,17 +602,20 @@ class VIGICamera:
         knowing the total count first. get_media_list returns all items for the time
         window in a single call.
         """
+        if self.sd_lock.locked():
+            return []  # Playback/catalogue owns this camera's SD connection.
+        async with self.sd_lock:
+            return await self._get_event_images(days_back, max_items)
+
+    async def _get_event_images(self, days_back: int, max_items: int) -> list[dict]:
         import time as _time
         now = int(_time.time())
         try:
-            r = await self._request({"method": "do", "system": {"get_user_id": None}})
-            user_id = r.get("system", {}).get("user_id", 1)
-            r2 = await self._request({"method": "do", "media": {"get_media_list": {
+            r2 = await self.sd_query("media", "get_media_list", {
                 "channel": [0], "media_type": [2], "all_event": 1,
-                "user_id": user_id,
                 "start_time": str(now - days_back * 86400), "end_time": str(now),
                 "event_type": [1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 16, 18, 26, 27, 28, 34],
-            }}})
+            }, id_field="user_id")
         except VIGIError:
             return []
         m = r2.get("media", {})

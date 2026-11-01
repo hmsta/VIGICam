@@ -42,6 +42,8 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.camera = camera
         self.has_ptz = has_ptz
         self.has_sd_card = has_sd_card
+        self.storage_available = False
+        self.sd_presence_known = False
         self.has_openapi = has_openapi
         self.openapi: VIGIOpenAPI | None = openapi
         self.presets: list[dict] = []
@@ -54,7 +56,7 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return await self._fetch_all()
         except VIGIAuthError as exc:
             raise UpdateFailed(f"Authentication error: {exc}") from exc
-        except VIGIError as exc:
+        except (VIGIError, TimeoutError) as exc:
             raise UpdateFailed(f"Camera communication error: {exc}") from exc
 
     async def _fetch_all(self) -> dict[str, Any]:
@@ -70,7 +72,8 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.warning("Unexpected error fetching %s: %s", key, exc)
                 results[key] = {}
 
-        await safe_get("device_info", self.camera.get_device_info())
+        # A failed required read is a failed update, not a camera full of empty values.
+        results["device_info"] = await self.camera.get_device_info()
         await safe_get("motion", self.camera.get_motion_detection())
         await safe_get("image_switch", self.camera.get_image_switch())
         await safe_get("image_common", self.camera.get_image_common())
@@ -112,7 +115,11 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # Update has_sd_card from live storage data on every refresh.
         storage = results.get("storage", {})
-        self.has_sd_card = _detect_sd_card(storage)
+        self.storage_available = bool(storage.get("status"))
+        self.sd_presence_known = _detect_sd_card(storage)
+        if self.sd_presence_known:
+            self.has_sd_card = True
+        # Unknown/error firmware states are not proof of physical card removal.
 
         # Periodically probe for OpenAPI becoming available.
         if not self.has_openapi:
@@ -139,4 +146,4 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
 def _detect_sd_card(storage: dict) -> bool:
     """Return True only when a usable SD card is present."""
-    return storage.get("status", "").lower() in {"normal", "full"}
+    return str(storage.get("status") or "").lower() in {"normal", "full"}

@@ -206,16 +206,14 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     data = hass.data[DOMAIN][entry.entry_id]
-    has_sd_card = data.get("has_sd_card", True)  # default True preserves behaviour on upgrade
     has_openapi = data.get("has_openapi", False)
 
     entities: list[VIGISensor] = [
         VIGISensor(data["coordinator"], data, desc)
         for desc in SENSORS
-        if has_sd_card or desc.key not in _SD_CARD_KEYS
     ]
 
-    if has_openapi and has_sd_card:
+    if has_openapi:
         entities.extend(
             VIGISensor(data["coordinator"], data, desc) for desc in OPENAPI_SD_SENSORS
         )
@@ -238,6 +236,17 @@ class VIGISensor(VIGIEntity, SensorEntity):
     @property
     def _unique_id_suffix(self) -> str:
         return self.entity_description.key
+
+    @property
+    def available(self) -> bool:
+        if not super().available:
+            return False
+        key = self.entity_description.key
+        if key in _SD_CARD_KEYS:
+            return self.coordinator.storage_available
+        if any(desc.key == key for desc in OPENAPI_SD_SENSORS):
+            return bool((self.coordinator.data or {}).get("openapi_sd"))
+        return True
 
     @property
     def native_value(self) -> datetime | float | str | None:

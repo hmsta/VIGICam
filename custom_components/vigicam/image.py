@@ -96,6 +96,8 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
 
     async def _grab_frame(self, event: dict) -> None:
         try:
+            if self._entry_data["api"].sd_lock.locked():
+                return
             if self._has_event_capture:
                 await self._grab_event_image(event)
             else:

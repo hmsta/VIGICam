@@ -1,0 +1,57 @@
+/* Run with node; requires Playwright and its Chromium browser. Only localhost. */
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {pathToFileURL} = require("node:url");
+const {chromium} = require("playwright");
+const {createPreviewServer} = require("./serve.cjs");
+(async () => {
+  const server = createPreviewServer();
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch({headless:true, ...(process.env.PLAYWRIGHT_CHANNEL ? {channel:process.env.PLAYWRIGHT_CHANNEL} : {})});
+    const filePage = await browser.newPage();
+    await filePage.goto(pathToFileURL(path.join(__dirname,"preview.html")).href);
+    await filePage.getByRole("status").filter({hasText:"This preview needs a local web server"}).waitFor();
+    await filePage.close();
+    const context = await browser.newContext({viewport:{width:1440,height:1100}});
+    const page = await context.newPage(), errors=[];
+    page.on("pageerror",error=>errors.push(error.message));
+    await page.route("**/*",route=>new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : route.abort());
+    await page.goto(url);
+    await page.getByText("51 recording segments",{exact:false}).waitFor();
+    assert.equal((await context.request.get(url+"/../../LOCAL_VIGICAM_NOTES.md")).status(),404);
+    await page.goto(url+"/?fakeplayer");
+    await page.getByText("51 recording segments",{exact:false}).waitFor();
+    assert.equal(await page.evaluate(()=>calls.filter(c=>c.method === "POST").length),0,"opening the card must not open media");
+    assert.equal(await page.locator("article").count(),3);
+    await page.getByRole("button",{name:"Latest",exact:true}).click();
+    await page.getByRole("combobox",{name:"Timeline window"}).selectOption("0.25");
+    fs.mkdirSync(path.resolve(__dirname,"../../tmp"),{recursive:true});
+    await page.screenshot({path:path.resolve(__dirname,"../../tmp/recordings-desktop.png"),fullPage:true});
+    await page.getByRole("button",{name:"Zoom in",exact:true}).first().click();
+    assert.match(await page.locator("video").first().getAttribute("style"),/scale\(1.4\)/);
+    assert.equal(await page.evaluate(()=>calls.filter(c=>c.method === "POST").length),0,"digital zoom must be local");
+    await page.getByRole("button",{name:"▶ Play",exact:true}).click();
+    await page.waitForFunction(()=>calls.filter(c=>c.body?.action==="start").length===3);
+    const starts=await page.evaluate(()=>calls.filter(c=>c.body?.action==="start").map(c=>c.body.start));
+    assert.equal(new Set(starts).size,1,"selected cameras use the same requested epoch");
+    await page.getByRole("button",{name:"Ⅱ Pause",exact:true}).click();
+    await page.waitForFunction(()=>card.players.size===0);
+    await page.getByText("Cameras · 3 of 12 selected",{exact:true}).click();
+    await page.getByRole("button",{name:"Clear",exact:true}).click();
+    await page.getByText("Where would you like to look?",{exact:true}).waitFor();
+    await page.reload();
+    await page.getByText("Cameras · 0 of 12 selected",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>calls.filter(c=>c.path.includes("?date=")).length),0,"intentional empty selection survives reload without queries");
+    await page.getByLabel("Reception",{exact:true}).check();
+    await page.getByText("17 recording segments",{exact:false}).waitFor();
+    await page.setViewportSize({width:390,height:844});
+    await page.screenshot({path:path.resolve(__dirname,"../../tmp/recordings-mobile.png"),fullPage:true});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false,"phone layout should not overflow horizontally");
+    assert.deepEqual(errors,[]);
+    console.log("Viewer checks passed: no autoplay, selection persistence, selected-only queries, common timestamp, local zoom, stop, phone layout.");
+  } finally {if(browser) await browser.close();await new Promise(resolve=>server.close(resolve));}
+})().catch(error=>{console.error(error);process.exitCode=1;});
