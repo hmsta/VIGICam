@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from unittest.mock import AsyncMock
+import pytest
 
 
 def test_shared_events_fall_back_only_when_onvif_is_unavailable(component, monkeypatch):
@@ -19,6 +21,17 @@ def test_shared_events_fall_back_only_when_onvif_is_unavailable(component, monke
     assert result["active"] is True
     assert result["is_property"] is False
     assert result["producer"] == "openapi"
+
+
+@pytest.mark.asyncio
+async def test_notification_check_never_writes_camera_settings(component):
+    mod = component('openapi_events')
+    api = SimpleNamespace(_ip='camera', err_code=lambda r: r.get('errCode', 0),
+        call=AsyncMock(return_value={'result': {'enabled': 'on', 'msg_push_enabled': 'off'}}))
+    listener = mod.VIGIOpenAPIEventListener(None, api, 'entry')
+    await listener._check_msg_push()
+    assert api.call.await_count == 7
+    assert all(call.args[0].startswith('get') and len(call.args) == 1 for call in api.call.await_args_list)
 
 
 def test_dedicated_openapi_types_are_always_dispatched(component, monkeypatch):

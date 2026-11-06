@@ -11,9 +11,8 @@ ObjectLeftTaken, AreaEntry, AreaExit — types that ONVIF bundles together as
 the SmartDetection catch-all. Shared detection notifications are also used as
 a fallback while ONVIF is unavailable.
 
-Note: msg_push_enabled must be "on" for each detection type (set per camera
-in the detection switch settings). The integration checks and enables these
-on first connection for the types it handles.
+Push Notifications controls which named events the camera sends. This integration
+only reads those settings; it never enables notifications on the camera.
 """
 from __future__ import annotations
 
@@ -29,7 +28,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .onvif_events import SIGNAL_VIGICAM_EVENT, SIGNAL_VIGICAM_OPENAPI_CONNECTION
-from .openapi import VIGIOpenAPIError
+from .openapi import VIGIOpenAPIAuthError, VIGIOpenAPIError
 
 if TYPE_CHECKING:
     from .openapi import VIGIOpenAPI
@@ -60,7 +59,7 @@ _EVENT_TYPE_MAP: dict[str, str] = {
 
 _SHARED_TYPES = {"motion", "person", "tamper", "line_cross", "intrusion"}
 
-# Detection types we ensure have msg_push_enabled="on" on first connection.
+# Detection settings inspected read-only on first connection.
 # Format: (getter_method, setter_method)
 _MSG_PUSH_METHODS: tuple[tuple[str, str], ...] = (
     ("getVehicleDetectionSwitch",      "setVehicleDetectionSwitch"),
@@ -129,7 +128,7 @@ class VIGIOpenAPIEventListener:
         while True:
             try:
                 if not self._msg_push_initialised:
-                    await self._ensure_msg_push()
+                    await self._check_msg_push()
                     self._msg_push_initialised = True
                 await self._connect_and_stream()
                 backoff = 5
@@ -147,28 +146,24 @@ class VIGIOpenAPIEventListener:
 
     # ── msg_push initialisation ───────────────────────────────────────────────
 
-    async def _ensure_msg_push(self) -> None:
-        """Enable msg_push_enabled for each detection type we handle."""
-        for getter, setter in _MSG_PUSH_METHODS:
+    async def _check_msg_push(self) -> None:
+        """Read notification settings without modifying the user's configuration."""
+        for getter, _setter in _MSG_PUSH_METHODS:
             try:
-                result = await self._openapi.call(getter)
-                if result.get("errCode", -1) != 0:
-                    continue  # method not supported on this model (-10030 etc.)
-                # Response may nest under a key; search top level first, then one level deep.
-                push_val = result.get("msg_push_enabled")
-                if push_val is None:
-                    for val in result.values():
-                        if isinstance(val, dict):
-                            push_val = val.get("msg_push_enabled")
-                            if push_val is not None:
-                                break
-                if push_val != "on":
-                    await self._openapi.call(setter, {"msg_push_enabled": "on"})
-                    _LOGGER.debug(
-                        "OpenAPI: enabled msg_push for %s on %s", getter, self._openapi._ip
-                    )
+                reply = await self._openapi.call(getter, raise_on_error=False)
+                if self._openapi.err_code(reply) != 0:
+                    continue
+                result = reply.get("result", reply)
+                if "enabled" not in result:
+                    result = next((v for v in result.values()
+                                   if isinstance(v, dict) and "enabled" in v), {})
+                if result.get("enabled") == "on" and result.get("msg_push_enabled") == "off":
+                    _LOGGER.info("OpenAPI: %s notifications are disabled on %s; camera settings unchanged",
+                                 getter, self._openapi._ip)
+            except VIGIOpenAPIAuthError:
+                raise
             except Exception as exc:
-                _LOGGER.debug("OpenAPI: could not check/enable msg_push for %s: %s", getter, exc)
+                _LOGGER.debug("OpenAPI: could not read %s: %s", getter, exc)
 
     # ── Streaming connection ──────────────────────────────────────────────────
 
