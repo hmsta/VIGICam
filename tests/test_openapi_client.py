@@ -64,3 +64,13 @@ async def test_late_expiry_response_reuses_already_refreshed_token(component):
     release_old.set()
     await asyncio.gather(*tasks)
     api._do_auth.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_non_object_openapi_response_is_not_success(component):
+    mod = component('openapi')
+    api = mod.VIGIOpenAPI('unused.invalid', 'user', 'pw')
+    api._ensure_stok = AsyncMock(return_value='token')
+    api._call_raw = AsyncMock(return_value=[])
+    with pytest.raises(mod.VIGIOpenAPIError):
+        await api.call('setSomething', {})

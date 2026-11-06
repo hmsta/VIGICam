@@ -168,6 +168,8 @@ class VIGIOpenAPI:
         A reply that carries neither is treated as success — several getters return their
         payload with no status field at all.
         """
+        if not isinstance(result, dict):
+            raise VIGIOpenAPIError("Camera returned an invalid OpenAPI response")
         for key in ("errCode", "error_code"):
             if key in result:
                 return result[key]
