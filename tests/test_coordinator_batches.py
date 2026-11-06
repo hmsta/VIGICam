@@ -72,3 +72,13 @@ async def test_legacy_empty_device_info_fails_poll(polling, bad):
     api.get_device_info.return_value = bad
     with pytest.raises(RuntimeError, match='device information'):
         await coord._async_update_data()
+
+
+@pytest.mark.asyncio
+async def test_flat_openapi_replies_are_used(polling):
+    coord, api, _ = polling
+    coord.has_openapi = True
+    coord.openapi = SimpleNamespace(call=AsyncMock(return_value={'errCode': 0, 'enabled': 'on'}))
+    data = await coord._fetch_all()
+    assert data['openapi_people'] == {'enabled': 'on'}
+    assert data['openapi_vehicle'] == {'enabled': 'on'}

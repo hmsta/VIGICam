@@ -161,7 +161,10 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
             async def safe_openapi(key: str, method: str) -> None:
                 try:
                     raw = await self.openapi.call(method)
-                    results[key] = raw.get("result", {})
+                    value = raw.get("result", raw)
+                    if not isinstance(value, dict):
+                        raise ValueError("OpenAPI result must be an object")
+                    results[key] = {k: v for k, v in value.items() if k not in {"errCode", "error_code"}}
                 except Exception as exc:  # noqa: BLE001
                     _LOGGER.debug("OpenAPI %s failed: %s", method, exc)
                     results[key] = {}
