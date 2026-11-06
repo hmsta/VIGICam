@@ -157,13 +157,13 @@ class VIGIOnvifEvents:
         await asyncio.shield(self._stop_task)
 
     async def _do_stop(self) -> None:
-        if self._task and not self._task.done():
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
         try:
+            if self._task is not None:
+                if not self._task.done():
+                    self._task.cancel()
+                # A poll's own teardown can raise while it is being cancelled.
+                # Still release its subscription and session.
+                await asyncio.gather(self._task, return_exceptions=True)
             await self._unsubscribe()
         finally:
             if self._session and not self._session.closed:

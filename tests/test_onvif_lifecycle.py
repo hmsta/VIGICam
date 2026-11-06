@@ -257,3 +257,20 @@ async def test_stop_during_quiet_retry_releases_subscription(component, client, 
     assert client._pull.await_count == 1
     assert client._sub_address is None
     client._session.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_poll_exception_during_cancellation_does_not_skip_cleanup(client):
+    entered = asyncio.Event()
+    async def broken_poll():
+        try:
+            entered.set()
+            await asyncio.Event().wait()
+        finally:
+            raise RuntimeError('poll teardown failed')
+    client._task = asyncio.create_task(broken_poll())
+    client._unsubscribe = AsyncMock()
+    await entered.wait()
+    await client.async_stop()
+    client._unsubscribe.assert_awaited_once()
+    client._session.close.assert_awaited_once()
