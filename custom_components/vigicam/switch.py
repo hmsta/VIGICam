@@ -282,7 +282,13 @@ class VIGISwitch(VIGIEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
+        if not self.entity_description.supported_fn(self.coordinator.data or {}):
+            return None
         return self.entity_description.is_on_fn(self.coordinator.data or {})
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.entity_description.supported_fn(self.coordinator.data or {})
 
     def _openapi_writable(self, fn: Callable[[Any], Any] | None) -> Any | None:
         """Return the OpenAPI client only if state is also read from OpenAPI.

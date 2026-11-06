@@ -22,6 +22,7 @@ async def test_storage_timeout_preserves_presence_but_marks_unavailable(componen
     api = SimpleNamespace(**{f"get_{name}": AsyncMock(return_value={}) for name in names})
     api.get_storage.return_value = {"status": "normal"}
     coordinator = module.VIGICoordinator(None, api)
+    api.get_motion_detection.return_value = {'enabled': 'on'}
     await coordinator._async_update_data()
     assert coordinator.has_sd_card and coordinator.storage_available and coordinator.sd_presence_known
     api.get_storage.side_effect = component("api").VIGIError("timeout")
@@ -29,6 +30,10 @@ async def test_storage_timeout_preserves_presence_but_marks_unavailable(componen
     assert coordinator.has_sd_card
     assert not coordinator.storage_available and not coordinator.sd_presence_known
     assert data["storage"] == {}
+    api.get_motion_detection.side_effect = component('api').VIGIError('one failed read')
+    for _ in range(3):
+        assert (await coordinator._async_update_data())['motion']['enabled'] == 'on'
+    assert (await coordinator._async_update_data())['motion'] == {}
     api.get_device_info.side_effect = component("api").VIGIError("offline")
     with pytest.raises(mod.UpdateFailed):
         await coordinator._async_update_data()

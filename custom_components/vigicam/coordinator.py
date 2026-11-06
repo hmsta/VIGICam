@@ -43,6 +43,8 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.stop_on_auth_failure = []
         self._auth_failed = False
+        self._last_good = {}
+        self._missed_polls = {}
         self.config_entry = config_entry
         self.camera = camera
         self.has_ptz = has_ptz
@@ -146,6 +148,19 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._openapi_recheck_counter = 0
                 await self._recheck_openapi()
 
+        # Keep short-lived read failures from inventing "off" states. Storage has
+        # explicit availability semantics and must never use a cached success here.
+        for key, value in list(results.items()):
+            if key in {"storage", "openapi_sd"}:
+                continue
+            if value:
+                self._last_good[key] = value
+                self._missed_polls[key] = 0
+            else:
+                missed = self._missed_polls.get(key, 0) + 1
+                self._missed_polls[key] = missed
+                if missed <= 3 and key in self._last_good:
+                    results[key] = self._last_good[key]
         return results
 
     async def _recheck_openapi(self) -> None:
