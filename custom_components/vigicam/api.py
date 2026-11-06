@@ -169,16 +169,17 @@ def _parse_storage(resp: dict) -> dict:
 
 
 def _parse_presets(data: dict) -> list[dict]:
-    """[{id, name}, ...] from a preset section; names arrive URL-encoded."""
-    ids = data.get("id", [])
-    names = data.get("name", [])
-    # One preset may arrive as a bare string rather than a one-item list.
-    ids = [ids] if isinstance(ids, str) else ids
+    """Parse parallel preset fields without treating scalar strings as arrays."""
+    if not isinstance(data, dict):
+        raise TypeError("Invalid preset section")
+    ids, names = data.get("id", []), data.get("name", [])
+    ids = [ids] if type(ids) in (str, int) else ids
     names = [names] if isinstance(names, str) else names
-    return [
-        {"id": ids[i], "name": urllib.parse.unquote(names[i])}
-        for i in range(min(len(ids), len(names)))
-    ]
+    if (not isinstance(ids, list) or not isinstance(names, list) or len(ids) != len(names)
+            or any(type(value) not in (str, int) for value in ids)
+            or any(not isinstance(value, str) for value in names)):
+        raise TypeError("Invalid preset list")
+    return [{"id": str(pid), "name": urllib.parse.unquote(name)} for pid, name in zip(ids, names)]
 
 
 class VIGICamera:
@@ -756,25 +757,17 @@ class VIGICamera:
     # ── PTZ presets ───────────────────────────────────────────────────────────
 
     async def get_presets(self) -> list[dict]:
-        """Returns [{id, name}, ...] for PTZ cameras, [] otherwise.
-
-        API returns position_pan/position_tilt/position_zoom (not pan/tilt/zoom)
-        and URL-encodes spaces in preset names.
-        """
+        """Return presets; distinguish unsupported firmware from a failed read."""
         try:
             resp = await self.get("preset", "preset")
-            data = resp.get("preset", resp)
-            ids = data.get("id", [])
-            names = data.get("name", [])
-            return [
-                {
-                    "id": ids[i],
-                    "name": urllib.parse.unquote(names[i]),
-                }
-                for i in range(len(ids))
-            ]
-        except (VIGIError, KeyError, IndexError):
-            return []
+        except VIGIError as exc:
+            if exc.code in (-40105, -40106):
+                return []
+            raise
+        try:
+            return _parse_presets(resp.get("preset", resp))
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise VIGIError("Invalid camera preset reply") from exc
 
     async def goto_preset(self, preset_id: str) -> None:
         await self.do("preset", {"goto_preset": {"channel": 0, "id": preset_id}})

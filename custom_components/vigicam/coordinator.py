@@ -192,7 +192,7 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Keep short-lived read failures from inventing "off" states. Storage has
         # explicit availability semantics and must never use a cached success here.
         for key, value in list(results.items()):
-            if key in {"storage", "openapi_sd"}:
+            if key in {"storage", "openapi_sd", "presets"}:
                 continue
             if value:
                 self._last_good[key] = value

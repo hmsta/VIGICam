@@ -26,3 +26,21 @@ async def test_refresh_after_save_updates_list_and_forces_followup():
     assert coord.presets == [{'id':'2','name':'New'}]
     assert coord._preset_refresh_counter == 1
     coord.async_update_listeners.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_single_preset_name_is_not_split_into_characters(component):
+    api = component('api').VIGICamera('unused.invalid', 'user', 'pw')
+    api.get = AsyncMock(return_value={'preset': {'id': '12', 'name': 'Front%20Gate'}})
+    assert await api.get_presets() == [{'id': '12', 'name': 'Front Gate'}]
+
+
+@pytest.mark.asyncio
+async def test_failed_preset_read_is_not_an_empty_list(component):
+    mod = component('api')
+    api = mod.VIGICamera('unused.invalid', 'user', 'pw')
+    api.get = AsyncMock(side_effect=mod.VIGIError('connection lost'))
+    with pytest.raises(mod.VIGIError):
+        await api.get_presets()
+    api.get.side_effect = mod.VIGIError('unsupported', code=-40106)
+    assert await api.get_presets() == []
