@@ -762,7 +762,7 @@ camera's web UI or VIGI app under **Event → Audio Anomaly Detection**.
 automation:
   trigger:
     - platform: state
-      entity_id: binary_sensor.vigi_c540v_audio_anomaly_detected
+      entity_id: binary_sensor.vigi_c540v_audio_anomaly
       to: "on"
   action:
     - service: notify.mobile_app_your_phone
@@ -783,7 +783,7 @@ VIGI app under **Event → Loitering Detection**.
 automation:
   trigger:
     - platform: state
-      entity_id: binary_sensor.vigi_c540v_loitering_detected
+      entity_id: binary_sensor.vigi_c540v_loitering
       to: "on"
   action:
     - service: light.turn_on
@@ -803,7 +803,7 @@ being moved, re-aimed, or having something large placed in front of it. Distinct
 automation:
   trigger:
     - platform: state
-      entity_id: binary_sensor.vigi_c540v_scene_change_detected
+      entity_id: binary_sensor.vigi_c540v_scene_change
       to: "on"
   action:
     - service: notify.mobile_app_your_phone
@@ -824,7 +824,7 @@ defined zone for objects appearing or disappearing over time.
 automation:
   trigger:
     - platform: state
-      entity_id: binary_sensor.vigi_c540v_object_left_taken
+      entity_id: binary_sensor.vigi_c540v_object_left_or_taken
       to: "on"
   action:
     - service: notify.mobile_app_your_phone
@@ -846,7 +846,7 @@ something enters an enclosed zone.
 automation:
   trigger:
     - platform: state
-      entity_id: binary_sensor.vigi_c540v_area_entry_detected
+      entity_id: binary_sensor.vigi_c540v_area_entry
       to: "on"
   action:
     - service: vigicam.play_audio
@@ -868,7 +868,7 @@ monitored zone.
 automation:
   trigger:
     - platform: state
-      entity_id: binary_sensor.vigi_c540v_area_exit_detected
+      entity_id: binary_sensor.vigi_c540v_area_exit
       to: "on"
   action:
     - service: notify.mobile_app_your_phone
