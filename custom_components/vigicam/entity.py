@@ -44,7 +44,8 @@ class VIGIEntity(CoordinatorEntity[VIGICoordinator]):
         self._entry_data = entry_data
         info = entry_data["device_info"]
         mac = info.get("mac", entry_data["ip"])
-        self._device_id = mac.replace(":", "").lower()
+        # The config entry identity is stable even if firmware reformats its MAC.
+        self._device_id = entry_data.get("unique_id") or mac.replace(":", "").lower()
 
     @property
     def device_info(self) -> DeviceInfo:

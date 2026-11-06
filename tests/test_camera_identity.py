@@ -22,3 +22,14 @@ async def test_identity_blocks_commands_until_same_camera_returns(component):
 @pytest.mark.parametrize('value,expected', [('AA%3ABB%3ACC%3ADD%3AEE%3AFF', 'aabbccddeeff'), ('192.168.100.110', None)])
 def test_identity_normalization(component, value, expected):
     assert component('api').canonical_mac(value) == expected
+
+
+def test_entities_keep_config_entry_identity_after_mac_format_changes():
+    from boundary_helpers import load_functions
+    class Base:
+        def __class_getitem__(cls, _): return cls
+        def __init__(self, coordinator): pass
+    ns = load_functions('entity.py', {'VIGIEntity'}, {'CoordinatorEntity': Base, 'VIGICoordinator': object})
+    entity = ns['VIGIEntity'](None, {'device_info': {'mac': 'AA:BB:CC:DD:EE:FF'},
+                                  'ip': '192.0.2.1', 'unique_id': 'aa-bb-cc-dd-ee-ff'})
+    assert entity._device_id == 'aa-bb-cc-dd-ee-ff'

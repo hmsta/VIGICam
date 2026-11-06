@@ -841,6 +841,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "username": username,
         "password": password,
         "entry_id": entry.entry_id,
+        "unique_id": entry.unique_id,
     }
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry_data
 
