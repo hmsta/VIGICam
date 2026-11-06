@@ -130,6 +130,57 @@ class VIGIIdentityError(VIGIError):
     """The configured address now belongs to a different camera."""
 
 
+# Poll reads, as result key -> (module, section). get_many sends them as one multi-module
+# "get"; the camera answers every module in a single reply, an unsupported one as an empty
+# object. Verified on a C540V and an InSight S245: identical data, one request instead of
+# twelve. Tapo's "multipleRequest" is refused (-40105).
+_POLL_READS: dict[str, tuple[str, str]] = {
+    "device_info": ("device_info", "basic_info"),
+    "motion": ("motion_detection", "motion_det"),
+    "image_switch": ("image", "switch"),
+    "image_common": ("image", "common"),
+    "alarm": ("msg_alarm", "chn1_msg_alarm_info"),
+    "led": ("led", "config"),
+    "speaker": ("audio_config", "speaker"),
+    "microphone": ("audio_config", "microphone"),
+    "tamper": ("tamper_detection", "tamper_det"),
+    "network": ("network", "wan"),
+    "lens_mask": ("lens_mask", "lens_mask"),
+    "target_track": ("target_track", "target_track_info"),
+    "presets": ("preset", "preset"),
+}
+
+
+def _parse_storage(resp: dict) -> dict:
+    """The first disk's info dict from a harddisk_manage reply."""
+    hd = resp.get("harddisk_manage", {}).get("hd_info", [])
+    # Some firmware returns a list, others a single dict
+    if isinstance(hd, list):
+        entry = hd[0] if hd else {}
+    elif isinstance(hd, dict):
+        entry = hd
+    else:
+        return {}
+    # Camera wraps disk data one level deeper: {"hd_info_1": {actual data}}
+    # Unwrap if the expected keys aren't at the top level
+    if isinstance(entry, dict) and "status" not in entry and "disk_name" not in entry:
+        entry = next(iter(entry.values()), {})
+    return entry if isinstance(entry, dict) else {}
+
+
+def _parse_presets(data: dict) -> list[dict]:
+    """[{id, name}, ...] from a preset section; names arrive URL-encoded."""
+    ids = data.get("id", [])
+    names = data.get("name", [])
+    # One preset may arrive as a bare string rather than a one-item list.
+    ids = [ids] if isinstance(ids, str) else ids
+    names = [names] if isinstance(names, str) else names
+    return [
+        {"id": ids[i], "name": urllib.parse.unquote(names[i])}
+        for i in range(min(len(ids), len(names)))
+    ]
+
+
 class VIGICamera:
     def __init__(
         self,
@@ -349,6 +400,47 @@ class VIGICamera:
     async def get(self, module: str, name: str | list[str]) -> dict:
         resp = await self._request({"method": "get", module: {"name": name}})
         return resp.get(module, resp)
+
+    async def get_many(self, keys: list[str]) -> dict[str, Any]:
+        """Read several _POLL_READS keys (and "storage") in one request.
+
+        Returns only the keys the camera answered. Raises VIGIApiError if it refuses
+        the combined request.
+        """
+        body: dict[str, Any] = {"method": "get"}
+        sections: dict[str, list[str]] = {}
+        for key in keys:
+            if key == "storage":
+                body["harddisk_manage"] = {"table": "hd_info"}
+            else:
+                module, section = _POLL_READS[key]
+                sections.setdefault(module, []).append(section)
+        for module, names in sections.items():
+            body[module] = {"name": names[0] if len(names) == 1 else names}
+        resp = await self._request(body)
+
+        out: dict[str, Any] = {}
+        for key in keys:
+            try:
+                if key == "storage":
+                    # Answered only with hd_info present: a failed read must not look
+                    # like a missing card (that drives the SD repair and reload).
+                    hd = resp.get("harddisk_manage")
+                    if isinstance(hd, dict) and isinstance(hd.get("hd_info"), (list, dict)):
+                        out[key] = _parse_storage(resp)
+                    continue
+                module, section = _POLL_READS[key]
+                data = (resp.get(module) or {}).get(section)
+                if key == "presets":
+                    # Without "id" an empty section is a failed read, not "no presets".
+                    if isinstance(data, dict) and "id" in data:
+                        out[key] = _parse_presets(data)
+                elif isinstance(data, dict):
+                    out[key] = data
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                continue  # an unexpected shape loses this key, not the whole poll
+        return out
+
 
     async def set(self, module: str, fields: dict) -> None:
         await self._request({"method": "set", module: fields})

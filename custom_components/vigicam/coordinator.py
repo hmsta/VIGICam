@@ -43,6 +43,10 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.stop_on_auth_failure = []
         self._auth_failed = False
+        self._batch_enabled = hasattr(camera, "get_many")
+        self._batch_worked = False
+        self._batch_refusals = 0
+        self._unsupported = set()
         self._last_good = {}
         self._missed_polls = {}
         self.config_entry = config_entry
@@ -81,6 +85,7 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         async def safe_get(key: str, coro):
             try:
                 results[key] = await coro
+                return True
             except VIGIAuthError:
                 raise
             except VIGIError as exc:
@@ -90,21 +95,50 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.warning("Unexpected error fetching %s: %s", key, exc)
                 results[key] = {}
 
-        # A failed required read is a failed update, not a camera full of empty values.
-        results["device_info"] = await self.camera.get_device_info()
+        getters = {
+            "device_info": "get_device_info", "motion": "get_motion_detection",
+            "image_switch": "get_image_switch", "image_common": "get_image_common",
+            "alarm": "get_alarm", "led": "get_led", "speaker": "get_audio_speaker",
+            "microphone": "get_audio_microphone", "storage": "get_storage",
+            "tamper": "get_tamper", "network": "get_network", "lens_mask": "get_lens_mask",
+        }
+        batch = None
+        if self._batch_enabled:
+            try:
+                batch = await self.camera.get_many(list(getters))
+                if not isinstance(batch.get("device_info"), dict) or not batch["device_info"]:
+                    raise VIGIError("Combined reply omitted device information", code=-1)
+                self._batch_refusals = 0
+            except VIGIAuthError:
+                raise
+            except VIGIError as exc:
+                if self._batch_worked and exc.code is None:
+                    raise
+                self._batch_refusals += 1
+                if self._batch_refusals >= 3:
+                    self._batch_enabled = False
+                batch = None
+        # Identity must be verified before using any other returned state.
+        results["device_info"] = batch["device_info"] if batch is not None else await self.camera.get_device_info()
         if self.config_entry is not None:
             self.camera.check_identity(results["device_info"], self.config_entry.unique_id)
-        await safe_get("motion", self.camera.get_motion_detection())
-        await safe_get("image_switch", self.camera.get_image_switch())
-        await safe_get("image_common", self.camera.get_image_common())
-        await safe_get("alarm", self.camera.get_alarm())
-        await safe_get("led", self.camera.get_led())
-        await safe_get("speaker", self.camera.get_audio_speaker())
-        await safe_get("microphone", self.camera.get_audio_microphone())
-        await safe_get("storage", self.camera.get_storage())
-        await safe_get("tamper", self.camera.get_tamper())
-        await safe_get("network", self.camera.get_network())
-        await safe_get("lens_mask", self.camera.get_lens_mask())
+        for key, method in getters.items():
+            if key == "device_info":
+                continue
+            if batch is not None and key in batch:
+                results[key] = batch[key]
+            elif batch is not None and key in self._unsupported:
+                results[key] = {}
+            else:
+                read_ok = await safe_get(key, getattr(self.camera, method)())
+                if batch is not None:
+                    if results[key]:
+                        # Firmware omits a supported field in combined replies.
+                        self._batch_enabled = False
+                    elif read_ok and not self._batch_worked:
+                        self._unsupported.add(key)
+        if batch is not None:
+            self._batch_worked = True
 
         if self.has_ptz:
             # Refresh periodically, not just once: presets added or renamed in the camera's
