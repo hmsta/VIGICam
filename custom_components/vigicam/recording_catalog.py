@@ -93,7 +93,7 @@ class RecordingCatalog:
         self._closed = False
 
     async def get(self, day: date, timezone: str, *, refresh: bool = False) -> dict:
-        if self._closed:
+        if self._closed or not getattr(self.api, "_identity_valid", True):
             raise RecordingError("camera_unavailable")
         key = (day, timezone)
         cached = self._cache.get(key)

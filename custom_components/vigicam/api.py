@@ -344,6 +344,8 @@ class VIGICamera:
 
     async def get_client_id(self) -> int:
         """Allocate lazily; uncertain allocation/recovery remains blocked."""
+        if not self._identity_valid:
+            raise VIGIIdentityError("Camera identity mismatch; playback blocked")
         async with self._client_lock:
             if self._client_id_error is not None:
                 raise self._client_id_error

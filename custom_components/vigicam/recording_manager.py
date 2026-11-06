@@ -43,7 +43,7 @@ class RecordingManager:
         if download and speed != 1:
             raise ValueError("Downloads must preserve normal-speed video")
         # No awaits between admission checks and taking the SD lock.
-        if self._closed:
+        if self._closed or not getattr(self.api, "_identity_valid", True):
             raise RecordingError("camera_unavailable")
         if self.state == "release_unconfirmed":
             raise RecordingError("release_unconfirmed")
@@ -90,11 +90,15 @@ class RecordingManager:
         self._runner = asyncio.current_task()
         completed = False
         try:
+            if not getattr(self.api, "_identity_valid", True):
+                raise RecordingError("camera_unavailable")
             await stream.start()
             if self.lease != lease or self.state != "starting":
                 return
             self.state = "playing"
             async for chunk in stream.chunks():
+                if not getattr(self.api, "_identity_valid", True):
+                    raise RecordingError("camera_unavailable")
                 if self.lease != lease or self.state != "playing":
                     return
                 if self.download:
