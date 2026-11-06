@@ -7,11 +7,12 @@ import urllib.parse
 import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import VIGIAuthError, VIGICamera, VIGIError, is_tls_handshake_error
+from .api import VIGIAuthError, VIGICamera, VIGIError, is_tls_handshake_error, camera_unique_id, canonical_mac
 from .const import (
     CAMERA_STREAM_SUFFIXES,
     CONF_FEATURE_CAMERA_STREAM,
@@ -282,13 +283,50 @@ class VIGIConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except VIGIAuthError as exc:
                 _LOGGER.debug("Authentication failed for %s: %s", ip, exc)
                 errors["base"] = "invalid_auth"
-            except (VIGIError, aiohttp.ClientError, Exception) as exc:
+            except Exception as exc:  # noqa: BLE001
+                # Deliberately broad: the config flow must never crash on an unexpected
+                # exception type, and the user has nothing to act on beyond "cannot connect".
+                # The traceback is logged because it is what a bug report needs.
                 _LOGGER.debug("Connection failed for %s: %s", ip, exc, exc_info=True)
                 errors["base"] = "cannot_connect"
             else:
-                unique_id = (info.get("mac") or ip).replace(":", "").lower()
-                await self.async_set_unique_id(unique_id)
-                self._abort_if_unique_id_configured()
+                unique_id = camera_unique_id(info, ip)
+                existing = await self.async_set_unique_id(unique_id)
+                if existing is None:
+                    # Stored ids are frozen, so a firmware change of MAC format (dashes to
+                    # colons, say) means an exact lookup misses the camera's existing entry
+                    # and re-adding it would create a duplicate. Match on the MAC itself.
+                    found_mac = canonical_mac(info.get("mac"))
+                    existing = next(
+                        (
+                            e for e in self._async_current_entries(include_ignore=False)
+                            if found_mac and canonical_mac(e.unique_id) == found_mac
+                        ),
+                        None,
+                    )
+                if existing is not None and existing.source != config_entries.SOURCE_IGNORE:
+                    # Same camera (by MAC) added again — most likely its IP changed. Update
+                    # the entry in place, credentials included since they were just proven,
+                    # so its entities survive. Not updates=: HA then reloads only LOADED or
+                    # SETUP_RETRY entries (missing SETUP_ERROR) and double-reloads alongside
+                    # our update listener, which it deprecates from HA 2026.12.
+                    changed = self.hass.config_entries.async_update_entry(
+                        existing,
+                        data={
+                            **existing.data,
+                            CONF_HOST: ip,
+                            CONF_USERNAME: username,
+                            CONF_PASSWORD: password,
+                            CONF_VERIFY_SSL: verify_ssl,
+                            **_legacy_tls_data(existing.data, legacy_tls),
+                        },
+                    )
+                    # LOADED: the update listener reloads. Otherwise nothing will.
+                    if existing.state is not ConfigEntryState.LOADED:
+                        self.hass.config_entries.async_schedule_reload(existing.entry_id)
+                    return self.async_abort(
+                        reason="host_updated" if changed else "already_configured"
+                    )
 
                 self._host = ip
                 self._username = username
@@ -304,6 +342,7 @@ class VIGIConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=STEP_SCHEMA,
             errors=errors,
         )
+
 
     async def async_step_name(self, user_input=None):
         """Confirm or edit the name for this camera in Home Assistant."""

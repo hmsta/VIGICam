@@ -23,7 +23,8 @@
       "invalid_auth": "Invalid username or password."
     },
     "abort": {
-      "already_configured": "This camera is already configured."
+      "already_configured": "This camera is already configured.",
+      "host_updated": "This camera is already set up (recognised by its MAC address), so the existing entry has been updated with the address and password you entered and is reconnecting. Its entities, history and automations are unchanged."
     }
   },
   "options": {
