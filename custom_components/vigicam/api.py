@@ -23,8 +23,8 @@ import urllib.parse
 from typing import Any
 
 import aiohttp
-from Crypto.Cipher import PKCS1_v1_5
-from Crypto.PublicKey import RSA
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from .const import TAPO_PASSWORD_PREFIX, TIMEOUT
 
@@ -253,16 +253,26 @@ class VIGICamera:
 
     def _encrypt_password(self, nonce: str, key_b64: str) -> str:
         """RSA-encrypt the password+nonce. Synchronous but fast (<1ms)."""
-        if "BEGIN" not in key_b64:
-            key_b64 = (
-                f"-----BEGIN PUBLIC KEY-----\n{key_b64}\n-----END PUBLIC KEY-----"
-            )
-        rsa_key = RSA.import_key(key_b64)
+        # The cameras send a bare SubjectPublicKeyInfo body (docs/PROTOCOL.md). Also accept
+        # a PKCS#1 body, which pycryptodome tolerated under either header and
+        # cryptography does not.
+        pems = [key_b64] if "BEGIN" in key_b64 else [
+            f"-----BEGIN {kind}-----\n{key_b64}\n-----END {kind}-----"
+            for kind in ("PUBLIC KEY", "RSA PUBLIC KEY")
+        ]
+        for pem in pems:
+            try:
+                rsa_key = load_pem_public_key(pem.encode())
+                break
+            except ValueError:
+                continue
+        else:
+            raise VIGIError(f"Unreadable login key from {self._ip}")
         pwd_hash = hashlib.md5(
             (TAPO_PASSWORD_PREFIX + self._password).encode()
         ).hexdigest().upper()
         payload = f"{pwd_hash}:{nonce}".encode()
-        return base64.b64encode(PKCS1_v1_5.new(rsa_key).encrypt(payload)).decode()
+        return base64.b64encode(rsa_key.encrypt(payload, padding.PKCS1v15())).decode()
 
     async def authenticate(self) -> None:
         """Fetch a fresh stok session token from the camera."""
