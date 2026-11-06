@@ -90,12 +90,14 @@ class VIGIOnvifEvents:
         username: str,
         password: str,
         entry_id: str,
+        onvif_port: int = 80,
     ) -> None:
         self._hass = hass
         self._ip = ip
         self._username = username
         self._password = password
         self._entry_id = entry_id
+        self._onvif_port = onvif_port
         self._service_url: str | None = None
         self._sub_address: str | None = None
         self._sub_expiry: datetime | None = None
@@ -209,7 +211,8 @@ class VIGIOnvifEvents:
         try:
             if self._service_url is None:
                 services = await discover_services(
-                    self._session, ONVIF_SERVICE_URL.format(self._ip), self._username, self._password,
+                    self._session, (ONVIF_SERVICE_URL.format(self._ip) if self._onvif_port == 80 else
+                                    f"http://{self._ip}:{self._onvif_port}/onvif/service"), self._username, self._password,
                 )
                 self._service_url = services.get("Events")
                 if not self._service_url:

@@ -33,6 +33,7 @@ from .const import (
 )
 from .frigate import detect_frigate_camera
 from .coordinator import VIGICoordinator, _detect_sd_card
+from .onvif_port import discover_onvif_port
 from .onvif_events import VIGIOnvifEvents
 from .onvif_ptz import DEFAULT_SPEED, VIGIOnvifPtz
 from .openapi import VIGIOpenAPI, try_openapi
@@ -767,7 +768,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Presets alone are not a PTZ test: a PTZ camera with none saved would look fixed.
     has_ptz = bool(presets) or await camera_api.check_ptz_support()
-    onvif_ptz = VIGIOnvifPtz(ip, username, password) if has_ptz else None
+    onvif_port = await discover_onvif_port(ip, fallback=entry.data.get("onvif_port", 80))
+    if entry.data.get("onvif_port") != onvif_port:
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "onvif_port": onvif_port})
+    onvif_ptz = VIGIOnvifPtz(ip, username, password, onvif_port=onvif_port) if has_ptz else None
 
     # Probe OpenAPI before the first coordinator refresh so smart-detection
     # switch state is available when platform entities are created.
@@ -821,7 +825,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Only start event listeners when detection events are enabled.
     want_detection = _feature(entry, CONF_FEATURE_DETECTION_EVENTS, DEFAULT_FEATURE_DETECTION_EVENTS)
-    onvif_events = VIGIOnvifEvents(hass, ip, username, password, entry.entry_id)
+    onvif_events = VIGIOnvifEvents(hass, ip, username, password, entry.entry_id, onvif_port=onvif_port)
     openapi_events = (
         VIGIOpenAPIEventListener(hass, openapi, entry.entry_id, onvif_events)
         if (has_openapi and want_detection)

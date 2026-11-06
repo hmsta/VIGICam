@@ -41,14 +41,15 @@ DEFAULT_MOVE_TIMEOUT_S = 30.0
 class VIGIOnvifPtz:
     """On-demand ONVIF PTZ client — no background task, session reused per instance."""
 
-    def __init__(self, ip: str, username: str, password: str) -> None:
+    def __init__(self, ip: str, username: str, password: str, onvif_port: int = 80) -> None:
         # A jog's auto-stop timer lives here, not in the caller: two buttons pressed in
         # quick succession used to have the first press's stop cancel the second move.
         self._stop_task: asyncio.Task | None = None
         self._ip = ip
         self._username = username
         self._password = password
-        self._url = f"http://{ip}:80/onvif/service"
+        self._service_url = f"http://{ip}:{onvif_port}/onvif/service"
+        self._url = self._service_url
         self._session: aiohttp.ClientSession | None = None
         self._profile_token: str | None = None
         self._profile_lock = asyncio.Lock()
@@ -63,7 +64,7 @@ class VIGIOnvifPtz:
             if self._profile_token is not None:
                 return
             services = await discover_services(
-                self._get_session(), f"http://{self._ip}:80/onvif/service", self._username, self._password,
+                self._get_session(), self._service_url, self._username, self._password,
             )
             if not services.get("Media") or not services.get("PTZ"):
                 raise OnvifError("Camera does not advertise ONVIF Media and PTZ services")
