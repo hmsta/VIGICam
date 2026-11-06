@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 from unittest.mock import AsyncMock
 import pytest
+import asyncio
 
 
 def test_shared_events_fall_back_only_when_onvif_is_unavailable(component, monkeypatch):
@@ -32,6 +33,29 @@ async def test_notification_check_never_writes_camera_settings(component):
     await listener._check_msg_push()
     assert api.call.await_count == 7
     assert all(call.args[0].startswith('get') and len(call.args) == 1 for call in api.call.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_healthy_connection_resets_reconnect_backoff(component, monkeypatch):
+    mod = component('openapi_events')
+    listener = mod.VIGIOpenAPIEventListener(None, SimpleNamespace(_ip='camera'), 'entry')
+    listener._msg_push_initialised = True
+    attempts = 0
+    delays = []
+    async def connect():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 3:
+            listener._set_connected(True)
+        if attempts == 4:
+            raise asyncio.CancelledError
+        raise mod.VIGIOpenAPIError('connection closed')
+    async def sleep(delay):
+        delays.append(delay)
+    listener._connect_and_stream = connect
+    monkeypatch.setattr(mod.asyncio, 'sleep', sleep)
+    await listener._run_loop()
+    assert delays == [5, 10, 5]
 
 
 def test_dedicated_openapi_types_are_always_dispatched(component, monkeypatch):

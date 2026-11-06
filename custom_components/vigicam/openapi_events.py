@@ -136,6 +136,8 @@ class VIGIOpenAPIEventListener:
                 self._set_connected(False)
                 return
             except Exception as exc:
+                if self._connected:
+                    backoff = 5
                 self._set_connected(False)
                 _LOGGER.warning(
                     "OpenAPI event stream dropped for %s: %s — reconnecting in %ds",
