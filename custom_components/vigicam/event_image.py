@@ -184,6 +184,8 @@ async def _ws_download_h264(
 
         while True:
             line = await asyncio.wait_for(reader.readline(), timeout=5)
+            if not line:
+                return None
             if line == b"\r\n":
                 break
 
