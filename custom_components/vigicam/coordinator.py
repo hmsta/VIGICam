@@ -37,9 +37,12 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(
             hass,
             _LOGGER,
+            **({"config_entry": config_entry} if config_entry is not None else {}),
             name=DOMAIN,
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
+        self.stop_on_auth_failure = []
+        self._auth_failed = False
         self.config_entry = config_entry
         self.camera = camera
         self.has_ptz = has_ptz
@@ -55,9 +58,18 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            return await self._fetch_all()
+            results = await self._fetch_all()
+            if self._auth_failed and self.config_entry is not None:
+                self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
+            self._auth_failed = False
+            return results
         except VIGIAuthError as exc:
-            raise UpdateFailed(f"Authentication error: {exc}") from exc
+            from homeassistant.exceptions import ConfigEntryAuthFailed
+            if not self._auth_failed:
+                self._auth_failed = True
+                for stop in self.stop_on_auth_failure:
+                    await stop()
+            raise ConfigEntryAuthFailed(f"Authentication error: {exc}") from exc
         except (VIGIError, TimeoutError) as exc:
             raise UpdateFailed(f"Camera communication error: {exc}") from exc
 
@@ -67,6 +79,8 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         async def safe_get(key: str, coro):
             try:
                 results[key] = await coro
+            except VIGIAuthError:
+                raise
             except VIGIError as exc:
                 _LOGGER.debug("Could not fetch %s: %s", key, exc)
                 results[key] = {}

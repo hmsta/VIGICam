@@ -871,8 +871,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await asyncio.gather(onvif_events.async_stop(),
                                      *([openapi_events.async_stop()] if openapi_events else []))
             entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop_events))
+            coordinator.stop_on_auth_failure.append(onvif_events.async_stop)
             await onvif_events.async_start()
             if openapi_events:
+                coordinator.stop_on_auth_failure.append(openapi_events.async_stop)
                 await openapi_events.async_start()
     except Exception:
         if registry := hass.data.get(RECORDINGS_KEY):

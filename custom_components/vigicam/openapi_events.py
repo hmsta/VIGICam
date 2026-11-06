@@ -135,6 +135,10 @@ class VIGIOpenAPIEventListener:
             except asyncio.CancelledError:
                 self._set_connected(False)
                 return
+            except VIGIOpenAPIAuthError:
+                self._set_connected(False)
+                _LOGGER.warning("OpenAPI credentials rejected for %s; event retries stopped", self._openapi._ip)
+                return
             except Exception as exc:
                 if self._connected:
                     backoff = 5

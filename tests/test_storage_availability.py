@@ -32,6 +32,17 @@ async def test_storage_timeout_preserves_presence_but_marks_unavailable(componen
     api.get_device_info.side_effect = component("api").VIGIError("offline")
     with pytest.raises(mod.UpdateFailed):
         await coordinator._async_update_data()
+    errors = ModuleType('homeassistant.exceptions')
+    errors.ConfigEntryAuthFailed = type('ConfigEntryAuthFailed', (Exception,), {})
+    monkeypatch.setitem(sys.modules, errors.__name__, errors)
+    stop = AsyncMock()
+    coordinator.stop_on_auth_failure.append(stop)
+    api.get_device_info.side_effect = None
+    api.get_motion_detection.side_effect = component('api').VIGIAuthError('changed password')
+    for _ in range(2):
+        with pytest.raises(errors.ConfigEntryAuthFailed):
+            await coordinator._async_update_data()
+    stop.assert_awaited_once()
 
 
 def test_sd_capability_is_unavailable_during_unknown_storage(sensor_module):

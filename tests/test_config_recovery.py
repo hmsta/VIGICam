@@ -29,3 +29,19 @@ async def test_readding_same_camera_updates_address_without_replacing_entry(comp
     assert entries.async_update_entry.call_args.kwargs['data'] == {
         'host': 'new', 'username': 'admin', 'password': 'test', 'custom': True, 'verify_ssl': False}
     assert entry.unique_id == 'aa-bb-cc-dd-ee-ff'
+
+
+@pytest.mark.asyncio
+async def test_reauth_rejects_different_camera_and_reloads_unchanged_credentials(component):
+    ns = load_functions('config_flow.py', {'async_step_reauth_confirm', '_legacy_tls_data'}, flow_namespace(component))
+    ns['_test_credentials'] = AsyncMock(return_value=({'mac': 'AA:BB:CC:DD:EE:01'}, False, False))
+    entry = SimpleNamespace(unique_id='aabbccddee02', title='Camera', state='loaded', entry_id='existing', data={'host': 'camera'})
+    entries = SimpleNamespace(async_get_entry=lambda _: entry, async_update_entry=MagicMock(return_value=False),
+                              async_schedule_reload=MagicMock())
+    flow = SimpleNamespace(context={'entry_id': 'existing'}, _host='camera', _username='admin',
+                           hass=SimpleNamespace(config_entries=entries), async_abort=lambda **kw: kw)
+    assert (await ns['async_step_reauth_confirm'](flow, {'password': 'test'}))['reason'] == 'wrong_camera'
+    entries.async_update_entry.assert_not_called()
+    ns['_test_credentials'].return_value = ({'mac': 'AA-BB-CC-DD-EE-02'}, False, False)
+    assert (await ns['async_step_reauth_confirm'](flow, {'password': 'test'}))['reason'] == 'reauth_successful'
+    entries.async_schedule_reload.assert_called_once_with('existing')

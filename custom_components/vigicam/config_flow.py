@@ -344,6 +344,104 @@ class VIGIConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
 
+    async def async_step_reauth(self, entry_data):
+        """Start re-authentication when the camera rejects the stored credentials.
+
+        Home Assistant calls this after ConfigEntryAuthFailed. Without it the user who
+        changes a camera password gets an UnknownStep traceback and no way to enter the
+        new one short of deleting and re-adding the camera — which would assign new
+        entity unique IDs and orphan their automations.
+        """
+        self._host = entry_data[CONF_HOST]
+        self._username = entry_data.get(CONF_USERNAME, DEFAULT_USERNAME)
+        return await self.async_step_reauth_confirm()
+
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        """Ask for the new password and update the existing entry in place."""
+        errors: dict[str, str] = {}
+        # Not _get_reauth_entry(): that helper only exists on newer Home Assistant, and
+        # this lookup has been stable for far longer.
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        if entry is None:
+            # The reauth card waits for the user, so the entry can disappear underneath
+            # it — deleted and re-added in another tab, for instance. Abort rather than
+            # raising AttributeError inside the flow.
+            return self.async_abort(reason="reauth_entry_gone")
+
+        if user_input is not None:
+            username = user_input.get(CONF_USERNAME, self._username).strip()
+            password = user_input[CONF_PASSWORD]
+            try:
+                info, verify_ssl, legacy_tls = await _test_credentials(
+                    self.hass, self._host, username, password
+                )
+            except VIGIAuthError as exc:
+                _LOGGER.debug("Reauth failed for %s: %s", self._host, exc)
+                errors["base"] = "invalid_auth"
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug(
+                    "Reauth connection failed for %s: %s", self._host, exc, exc_info=True
+                )
+                errors["base"] = "cannot_connect"
+            else:
+                # Verify we are still talking to the SAME camera before binding
+                # credentials to this entry. On a camera VLAN with DHCP, the address this
+                # entry holds can be reassigned to a different camera; since most installs
+                # use one password everywhere, reauth would then succeed against the wrong
+                # device and silently repoint every entity under this device at it.
+                found_id = camera_unique_id(info, self._host)
+                # Compare MACs when both sides have one, so a firmware change of MAC
+                # format doesn't make reauth reject the right camera.
+                same = (
+                    canonical_mac(found_id) == canonical_mac(entry.unique_id)
+                    if canonical_mac(found_id) and canonical_mac(entry.unique_id)
+                    else found_id == entry.unique_id
+                )
+                if entry.unique_id and not same:
+                    _LOGGER.warning(
+                        "Reauth for %s reached a different camera (expected %s, found %s)",
+                        self._host, entry.unique_id, found_id,
+                    )
+                    return self.async_abort(reason="wrong_camera")
+
+                # Deliberately NOT touching unique_id. Entity unique IDs derive from it,
+                # so changing it here would create a duplicate device and orphan every
+                # automation the user has — the exact harm reauth exists to avoid.
+                # Explicit merged data rather than data_updates=, which is only
+                # supported on newer Home Assistant. CONF_HOST is carried over
+                # unchanged — reauth replaces credentials, never the address.
+                changed = self.hass.config_entries.async_update_entry(
+                    entry,
+                    data={
+                        **entry.data,
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: password,
+                        CONF_VERIFY_SSL: verify_ssl,
+                        **_legacy_tls_data(entry.data, legacy_tls),
+                    },
+                )
+                # The update listener reloads only a LOADED entry whose data changed. Not
+                # loaded (setup failed before the listener existed), or the same password
+                # re-entered after a lockout: nothing else will reload, so do it here.
+                if not changed or entry.state is not ConfigEntryState.LOADED:
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(reason="reauth_successful")
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({
+                vol.Required(CONF_USERNAME, default=self._username): str,
+                vol.Required(CONF_PASSWORD): str,
+            }),
+            errors=errors,
+            description_placeholders={
+                "host": self._host,
+                "name": entry.title,
+            },
+        )
+
+
     async def async_step_name(self, user_input=None):
         """Confirm or edit the name for this camera in Home Assistant."""
         if user_input is not None:
