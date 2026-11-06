@@ -731,6 +731,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     camera_api = VIGICamera(ip, username, password, session=session,
                             legacy_tls=entry.data.get(CONF_LEGACY_TLS, False))
+    entry.async_on_unload(camera_api.close)
     try:
         await camera_api.authenticate()
         device_info = await camera_api.get_device_info()
@@ -750,6 +751,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.data.get("onvif_port") != onvif_port:
         hass.config_entries.async_update_entry(entry, data={**entry.data, "onvif_port": onvif_port})
     onvif_ptz = VIGIOnvifPtz(ip, username, password, onvif_port=onvif_port) if has_ptz else None
+
+    if onvif_ptz:
+        entry.async_on_unload(onvif_ptz.close)
 
     # Probe OpenAPI before the first coordinator refresh so smart-detection
     # switch state is available when platform entities are created.
