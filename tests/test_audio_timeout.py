@@ -16,3 +16,20 @@ async def test_conversion_timeout_kills_child_and_reports_error(component, monke
         await ns['_audio_to_camera_wav'](b'audio')
     proc.kill.assert_called_once()
     proc.wait.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_conversion_kills_and_reaps_process():
+    ns = load_functions('__init__.py', {'communicate_or_kill'}, {'asyncio': asyncio})
+    entered = asyncio.Event()
+    async def communicate(**kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+    proc = SimpleNamespace(communicate=communicate, kill=MagicMock(), wait=AsyncMock())
+    task = asyncio.create_task(ns['communicate_or_kill'](proc, 20))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    proc.kill.assert_called_once()
+    proc.wait.assert_awaited_once()

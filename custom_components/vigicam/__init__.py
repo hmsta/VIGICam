@@ -343,16 +343,23 @@ async def communicate_or_kill(proc, timeout: float, *, input: bytes | None = Non
     """
     try:
         return await asyncio.wait_for(proc.communicate(input=input), timeout=timeout)
-    except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass          # already gone
-        try:
-            await proc.wait()   # reap it, so it does not linger as a zombie
-        except ProcessLookupError:
-            pass
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        async def reap() -> None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await proc.wait()
+            except ProcessLookupError:
+                pass
+
+        # A second cancellation must not abandon the child while it exits.
+        await asyncio.shield(asyncio.create_task(reap()))
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return None, None
+
 
 
 def _entry_data_for_entity(hass: HomeAssistant, entity_id: str) -> dict | None:
