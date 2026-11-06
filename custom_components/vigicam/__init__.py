@@ -551,6 +551,9 @@ def _register_services(hass: HomeAssistant) -> None:
         if proc.returncode != 0 or not pcm_data:
             raise VIGIError(f"ffmpeg conversion failed or timed out for {source_label}: {(stderr or b'').decode(errors='replace')[:200]}")
 
+        if len(pcm_data) >= 15 * _WAV_BYTES_PER_SECOND:
+            _LOGGER.warning("vigicam: %s reaches the camera 15-second audio limit and may be truncated", source_label)
+
         import struct
         _sr, _ch, _bits = 8000, 1, 16
         # Belt-and-braces cap at the camera's 256 KB limit; the -t 15 above
