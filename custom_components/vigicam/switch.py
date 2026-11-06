@@ -336,11 +336,15 @@ class VIGISwitch(VIGIEntity, SwitchEntity):
         await api_fn(self._entry_data["api"])
 
     async def async_turn_on(self, **kwargs: Any) -> None:
+        if not getattr(self._entry_data["api"], "_identity_valid", True):
+            raise VIGIOpenAPIError("Camera identity mismatch; command blocked")
         desc = self.entity_description
         await self._write(desc.openapi_turn_on_fn, desc.turn_on_fn)
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
+        if not getattr(self._entry_data["api"], "_identity_valid", True):
+            raise VIGIOpenAPIError("Camera identity mismatch; command blocked")
         desc = self.entity_description
         await self._write(desc.openapi_turn_off_fn, desc.turn_off_fn)
         await self.coordinator.async_request_refresh()

@@ -327,7 +327,10 @@ def _entry_data_for_entity(hass: HomeAssistant, entity_id: str) -> dict | None:
     ent_reg = er.async_get(hass)
     entry = ent_reg.async_get(entity_id)
     if entry and entry.config_entry_id:
-        return hass.data[DOMAIN].get(entry.config_entry_id)
+        data = hass.data[DOMAIN].get(entry.config_entry_id)
+        if data and not data["api"]._identity_valid:
+            raise VIGIError("Camera identity mismatch; command blocked")
+        return data
     return None
 
 
@@ -761,6 +764,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await camera_api.authenticate()
         device_info = await camera_api.get_device_info()
+        camera_api.check_identity(device_info, entry.unique_id)
         presets = await camera_api.get_presets()
         has_event_capture = await camera_api.supports_event_image_capture()
     except VIGIAuthError as exc:
@@ -794,6 +798,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         has_ptz=has_ptz,
         has_openapi=has_openapi,
         openapi=openapi,
+        config_entry=entry,
     )
     await coordinator.async_config_entry_first_refresh()
 

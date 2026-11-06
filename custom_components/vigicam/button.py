@@ -99,6 +99,9 @@ class VIGIPTZButton(VIGIEntity, ButtonEntity):
         return self._desc.key
 
     async def async_press(self) -> None:
+        if not self._entry_data["api"]._identity_valid:
+            from .api import VIGIIdentityError
+            raise VIGIIdentityError("Camera identity mismatch; command blocked")
         ptz = self._entry_data["onvif_ptz"]
         await ptz.jog(self._desc.pan, self._desc.tilt, self._desc.zoom, BUTTON_MOVE_S)
 

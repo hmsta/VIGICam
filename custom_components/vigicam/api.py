@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import re
+from urllib.parse import unquote
 import ssl
 import urllib.parse
 from typing import Any
@@ -97,6 +99,37 @@ def is_tls_handshake_error(exc: BaseException) -> bool:
 
 
 
+def camera_unique_id(info: dict, fallback: str) -> str:
+    """The value config entries are keyed on: the camera's MAC, or the address if none.
+
+    Frozen. Every installed entry's unique_id is this exact output, so changing it (even
+    just to strip dashes) would stop re-adding a camera from finding its existing entry and
+    create duplicates. Identity comparison uses canonical_mac instead.
+    """
+    return (info.get("mac") or fallback).replace(":", "").lower()
+
+
+_MAC_SHAPE = re.compile(r"[0-9a-f]{2}([-:]?)[0-9a-f]{2}(?:\1[0-9a-f]{2}){4}")
+
+
+def canonical_mac(value: str | None) -> str | None:
+    """12 lowercase hex digits if *value* is shaped like a MAC, else None.
+
+    For comparison only — entries stay keyed by camera_unique_id(), which must never
+    change. Accepts six hex pairs separated consistently by '-', ':' or nothing, in any
+    case and URL-encoded, so a firmware change of MAC format can't lock cameras out.
+    A shape test, not a digit count: 192.168.100.110 has twelve digits but is an address.
+    """
+    if not value:
+        return None
+    m = _MAC_SHAPE.fullmatch(unquote(value).strip().lower())
+    return m.group(0).replace("-", "").replace(":", "") if m else None
+
+
+class VIGIIdentityError(VIGIError):
+    """The configured address now belongs to a different camera."""
+
+
 class VIGICamera:
     def __init__(
         self,
@@ -106,6 +139,7 @@ class VIGICamera:
         session: aiohttp.ClientSession | None = None,
         *, legacy_tls: bool = False,
     ) -> None:
+        self._identity_valid = True
         self._legacy_tls = legacy_tls
         self._ip = ip
         self._username = username
@@ -122,6 +156,13 @@ class VIGICamera:
         # manages that session's lifecycle — we must not close it ourselves.
         self._ha_session = session
         self._own_session: aiohttp.ClientSession | None = None
+
+    def check_identity(self, info: dict, expected: str | None) -> None:
+        expected_mac, actual_mac = canonical_mac(expected), canonical_mac(info.get("mac"))
+        if expected_mac and actual_mac:
+            self._identity_valid = expected_mac == actual_mac
+        if not self._identity_valid:
+            raise VIGIIdentityError("A different camera is answering at the configured address")
 
     @property
     def legacy_tls(self):
@@ -219,6 +260,8 @@ class VIGICamera:
 
     async def _request(self, body: dict) -> dict:
         """POST to /stok=.../ds, re-authenticating once on session expiry."""
+        if not self._identity_valid and body.get("method") != "get":
+            raise VIGIIdentityError("Camera identity mismatch; command blocked")
         if not self._stok:
             await self._ensure_authenticated()
 

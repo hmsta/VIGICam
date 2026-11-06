@@ -32,6 +32,7 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         has_sd_card: bool = False,
         has_openapi: bool = False,
         openapi: "VIGIOpenAPI | None" = None,
+        config_entry=None,
     ) -> None:
         super().__init__(
             hass,
@@ -39,6 +40,7 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=DOMAIN,
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
+        self.config_entry = config_entry
         self.camera = camera
         self.has_ptz = has_ptz
         self.has_sd_card = has_sd_card
@@ -74,6 +76,8 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # A failed required read is a failed update, not a camera full of empty values.
         results["device_info"] = await self.camera.get_device_info()
+        if self.config_entry is not None:
+            self.camera.check_identity(results["device_info"], self.config_entry.unique_id)
         await safe_get("motion", self.camera.get_motion_detection())
         await safe_get("image_switch", self.camera.get_image_switch())
         await safe_get("image_common", self.camera.get_image_common())
