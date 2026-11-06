@@ -74,7 +74,10 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not self._auth_failed:
                 self._auth_failed = True
                 for stop in self.stop_on_auth_failure:
-                    await stop()
+                    try:
+                        await stop()
+                    except Exception as cleanup_error:
+                        _LOGGER.warning("Event cleanup failed after authentication rejection: %s", cleanup_error)
             raise ConfigEntryAuthFailed(f"Authentication error: {exc}") from exc
         except (VIGIError, TimeoutError) as exc:
             raise UpdateFailed(f"Camera communication error: {exc}") from exc
