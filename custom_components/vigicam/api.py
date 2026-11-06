@@ -357,6 +357,12 @@ class VIGICamera:
                 self._client_id_state_changed()
                 try:
                     response = await self.do("system", {"get_user_id": None})
+                except (VIGIAuthError, VIGIIdentityError):
+                    # Login/preflight refusal proves allocation never succeeded.
+                    # Do not carry an uncertainty latch across reauthentication.
+                    self._client_id_error = None
+                    self._client_id_state_changed()
+                    raise
                 except VIGIError as exc:
                     if exc.code is not None:
                         self._client_id_error = exc

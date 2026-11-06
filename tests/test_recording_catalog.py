@@ -261,3 +261,14 @@ async def test_old_and_key2_login_variants(component, modern):
     login = camera._post.await_args_list[1].args[1]["login"]
     assert login["password"] == ("encrypted%2B%2F%3D" if modern else "encrypted+/=")
     assert (login.get("keyType") == "1") is modern
+
+
+@pytest.mark.asyncio
+async def test_authentication_refusal_does_not_poison_client_allocation(component):
+    mod = component('api')
+    camera = mod.VIGICamera('unused.invalid', 'user', 'pw')
+    camera.do = AsyncMock(side_effect=[mod.VIGIAuthError('login rejected'), {'user_id': 8}])
+    with pytest.raises(mod.VIGIAuthError):
+        await camera.get_client_id()
+    assert camera._client_id_error is None
+    assert await camera.get_client_id() == 8
