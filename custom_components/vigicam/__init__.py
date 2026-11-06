@@ -370,11 +370,14 @@ def _entry_data_for_entity(hass: HomeAssistant, entity_id: str) -> dict | None:
 async def _openapi_get_presets(openapi) -> list[dict]:
     """Return [{id, name}, ...] from OpenAPI getPresetPoint."""
     import urllib.parse as _up
-    result = await openapi.call("getPresetPoint")
-    if result.get("errCode") != 0:
+    result = await openapi.call("getPresetPoint", raise_on_error=False)
+    if openapi.err_code(result) != 0:
         return []
+    result = result.get("result", result)
     ids = result.get("id", [])
     names = result.get("name", [])
+    ids = ids if isinstance(ids, list) else [ids]
+    names = names if isinstance(names, list) else [names]
     return [
         {"id": str(ids[i]), "name": _up.unquote(str(names[i]))}
         for i in range(min(len(ids), len(names)))
@@ -427,7 +430,7 @@ def _register_services(hass: HomeAssistant) -> None:
         preset_name = call.data["preset"]
         outcome = _Outcome("goto_preset")
         for eid, data in _iter_targets(hass, call, "goto_preset"):
-            presets: list[dict] = data.get("presets", [])
+            presets: list[dict] = data["coordinator"].presets or []
             preset = next((p for p in presets if p["name"] == preset_name), None)
             if not preset:
                 outcome.invalid.append(
@@ -664,7 +667,7 @@ def _register_services(hass: HomeAssistant) -> None:
                     used_ids = {int(p["id"]) for p in existing if p["id"].isdigit()}
                     preset_id = next((i for i in range(1, 9) if i not in used_ids), 1)
                 await openapi.call("setPresetPoint", {"id": str(preset_id), "name": name})
-                data["coordinator"].presets = []
+                await data["coordinator"].async_refresh_presets()
                 _LOGGER.debug(
                     "vigicam.ptz_save_preset: saved '%s' as id %d on %s", name, preset_id, eid
                 )
@@ -690,7 +693,7 @@ def _register_services(hass: HomeAssistant) -> None:
                     )
                     continue
                 await openapi.call("removePresetPoint", {"id": preset["id"]})
-                data["coordinator"].presets = []
+                await data["coordinator"].async_refresh_presets()
                 _LOGGER.debug("vigicam.ptz_delete_preset: deleted preset '%s' on %s", name, eid)
             except Exception as exc:
                 outcome.failed.append(f"{eid}: {exc}")

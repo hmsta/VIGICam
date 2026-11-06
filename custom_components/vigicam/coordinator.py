@@ -19,7 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 # How many coordinator ticks between OpenAPI re-checks when has_openapi=False.
 # 10 ticks × 30 s = 5 minutes.
 _OPENAPI_RECHECK_TICKS = 10
-_PRESET_REFRESH_TICKS = 10   # ~5 min at the default 30 s scan interval
+_PRESET_REFRESH_TICKS = 1  # refresh each 30-second poll
 
 
 class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -148,6 +148,8 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._preset_refresh_counter = 0
                 try:
                     self.presets = await self.camera.get_presets()
+                except VIGIAuthError:
+                    raise
                 except VIGIError:
                     self.presets = self.presets or []
             results["presets"] = self.presets
@@ -196,6 +198,19 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if missed <= 3 and key in self._last_good:
                     results[key] = self._last_good[key]
         return results
+
+    async def async_refresh_presets(self) -> None:
+        """Re-read presets after a save or delete.
+
+        Keeps the old list if the read comes back empty (a failed read looks the same),
+        and forces the next poll to re-read anyway: presets are written through OpenAPI
+        and read through the JSON API, which may lag.
+        """
+        presets = await self.camera.get_presets()
+        if presets or not self.presets:
+            self.presets = presets
+        self._preset_refresh_counter = _PRESET_REFRESH_TICKS
+        self.async_update_listeners()
 
     async def _recheck_openapi(self) -> None:
         from .openapi import VIGIOpenAPI, try_openapi
