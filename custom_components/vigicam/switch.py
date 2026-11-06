@@ -1,6 +1,7 @@
 """Switch entities for VIGI cameras — detection toggles, LED, alarm, audio mute, image controls."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -13,6 +14,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .api import VIGICamera
 from .const import CONF_FEATURE_IMAGE_CONTROLS, DEFAULT_FEATURE_IMAGE_CONTROLS, DOMAIN
 from .entity import VIGIEntity
+from .openapi import VIGIOpenAPIError, VIGIOpenAPICallError
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,6 +31,40 @@ class VIGISwitchDescription(SwitchEntityDescription):
     openapi_turn_on_fn: Callable[[Any], Any] | None = None
     openapi_turn_off_fn: Callable[[Any], Any] | None = None
     openapi_data_key: str | None = None
+    openapi_get_method: str | None = None
+
+
+# Fields getPeople/VehicleDetectionSwitch returns, and that their setters appear to want
+# back in full. A C350 on firmware 2.3.2 rejected {"enabled": ...} alone with errCode
+# -10009 (#92), which is why the whole object is echoed with one value changed.
+_DETECTION_WRITE_FIELDS = (
+    "sound_alarm_enabled",
+    "light_alarm_enabled",
+    "msg_push_enabled",
+    "record_enabled",
+    "sensitivity",
+)
+
+
+def _detection_params(current: dict, enabled: str) -> dict:
+    """Build a detection-switch payload: the last-read object with `enabled` replaced.
+
+    Only known fields are echoed, so an unexpected key in the getter's reply cannot be
+    sent back and rejected. Fields the camera did not report are simply omitted.
+    """
+    params = {"enabled": enabled}
+    for field in _DETECTION_WRITE_FIELDS:
+        if field in current:
+            params[field] = current[field]
+    if len(params) == 1 and current:
+        # The camera returned something, but none of the fields we know. Probably a nested
+        # or renamed reply shape — and the payload we are about to send is exactly the
+        # single-field one that gets rejected with -10009, so name the keys we did see.
+        _LOGGER.debug(
+            "Detection reply had no known fields, sending enabled only. Keys seen: %s",
+            sorted(current),
+        )
+    return params
 
 
 SWITCHES: tuple[VIGISwitchDescription, ...] = (
@@ -54,9 +92,10 @@ SWITCHES: tuple[VIGISwitchDescription, ...] = (
         supported_fn=lambda d: (
             "people_enabled" in d.get("motion", {}) or bool(d.get("openapi_people"))
         ),
-        openapi_turn_on_fn=lambda oapi: oapi.call("setPeopleDetectionSwitch", {"enabled": "on"}),
-        openapi_turn_off_fn=lambda oapi: oapi.call("setPeopleDetectionSwitch", {"enabled": "off"}),
+        openapi_turn_on_fn=lambda oapi, cur: oapi.call("setPeopleDetectionSwitch", _detection_params(cur, "on")),
+        openapi_turn_off_fn=lambda oapi, cur: oapi.call("setPeopleDetectionSwitch", _detection_params(cur, "off")),
         openapi_data_key="openapi_people",
+        openapi_get_method="getPeopleDetectionSwitch",
     ),
     VIGISwitchDescription(
         key="vehicle_detection",
@@ -71,9 +110,10 @@ SWITCHES: tuple[VIGISwitchDescription, ...] = (
         supported_fn=lambda d: (
             "vehicle_enabled" in d.get("motion", {}) or bool(d.get("openapi_vehicle"))
         ),
-        openapi_turn_on_fn=lambda oapi: oapi.call("setVehicleDetectionSwitch", {"enabled": "on"}),
-        openapi_turn_off_fn=lambda oapi: oapi.call("setVehicleDetectionSwitch", {"enabled": "off"}),
+        openapi_turn_on_fn=lambda oapi, cur: oapi.call("setVehicleDetectionSwitch", _detection_params(cur, "on")),
+        openapi_turn_off_fn=lambda oapi, cur: oapi.call("setVehicleDetectionSwitch", _detection_params(cur, "off")),
         openapi_data_key="openapi_vehicle",
+        openapi_get_method="getVehicleDetectionSwitch",
     ),
     VIGISwitchDescription(
         key="tamper_detection",
@@ -259,20 +299,48 @@ class VIGISwitch(VIGIEntity, SwitchEntity):
             return None
         return openapi if (self.coordinator.data or {}).get(key) else None
 
+    async def _refresh_openapi_state(self, openapi: Any) -> dict:
+        # A failed refresh must not overwrite newer camera settings with stale data.
+        raw = await openapi.call(self.entity_description.openapi_get_method)
+        result = raw.get("result", raw)
+        if not isinstance(result, dict) or "enabled" not in result:
+            raise VIGIOpenAPIError("Invalid detection settings reply")
+        return result
+
+    async def _write(
+        self,
+        openapi_fn: Callable[[Any, dict], Any] | None,
+        api_fn: Callable[[VIGICamera], Any],
+    ) -> None:
+        """Write via OpenAPI when it is the authority, falling back to the JSON API.
+
+        Some firmware answers getPeopleDetectionSwitch but rejects the matching setter, so
+        preferring OpenAPI on the strength of the read alone is not enough — the rejection
+        has to be caught and the change retried through the JSON API, or the toggle flips
+        and springs back with nothing in the log.
+
+        The writer receives the last-read object so it can echo the whole thing back with
+        one value changed; a C350 rejected a single-field payload with errCode -10009.
+        """
+        openapi = self._openapi_writable(openapi_fn)
+        if openapi is not None:
+            current = await self._refresh_openapi_state(openapi)
+            try:
+                await openapi_fn(openapi, current)
+                return
+            except VIGIOpenAPICallError as exc:
+                _LOGGER.warning(
+                    "%s: OpenAPI write failed (%s) — retrying via the JSON API",
+                    self.entity_id, exc,
+                )
+        await api_fn(self._entry_data["api"])
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         desc = self.entity_description
-        openapi = self._openapi_writable(desc.openapi_turn_on_fn)
-        if openapi is not None:
-            await desc.openapi_turn_on_fn(openapi)
-        else:
-            await desc.turn_on_fn(self._entry_data["api"])
+        await self._write(desc.openapi_turn_on_fn, desc.turn_on_fn)
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         desc = self.entity_description
-        openapi = self._openapi_writable(desc.openapi_turn_off_fn)
-        if openapi is not None:
-            await desc.openapi_turn_off_fn(openapi)
-        else:
-            await desc.turn_off_fn(self._entry_data["api"])
+        await self._write(desc.openapi_turn_off_fn, desc.turn_off_fn)
         await self.coordinator.async_request_refresh()
