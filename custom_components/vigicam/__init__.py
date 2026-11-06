@@ -167,7 +167,7 @@ _UPLOAD_AUDIO_SCHEMA = vol.Schema({
 
 _PLAY_AUDIO_SCHEMA = vol.Schema({
     vol.Required("entity_id"): _ENTITY_IDS,
-    vol.Optional("slot", default=101): vol.All(vol.Coerce(int), vol.Range(min=0, max=103)),
+    vol.Optional("slot", default=101): vol.All(vol.Coerce(int), vol.In([0, 1, 101, 102, 103])),
     vol.Optional("times", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=10)),
     vol.Optional("pause", default=1.0): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=30.0)),
 })
@@ -359,7 +359,7 @@ def _entry_data_for_entity(hass: HomeAssistant, entity_id: str) -> dict | None:
     """Return entry_data for the config entry that owns *entity_id*, or None."""
     ent_reg = er.async_get(hass)
     entry = ent_reg.async_get(entity_id)
-    if entry and entry.platform == DOMAIN and entity_id.startswith("camera.") and entry.config_entry_id:
+    if entry and entry.platform == DOMAIN and entry.config_entry_id:
         data = hass.data[DOMAIN].get(entry.config_entry_id)
         if data and not data["api"]._identity_valid:
             raise HomeAssistantError("Camera identity mismatch; command blocked")

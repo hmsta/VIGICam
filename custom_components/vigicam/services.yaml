@@ -283,10 +283,13 @@ play_audio:
       name: Slot
       description: Audio slot to play. Custom slots 101–103 or built-in 0/1.
       selector:
-        number:
-          min: 0
-          max: 103
-          step: 1
+        select:
+          options:
+            - "0"
+            - "1"
+            - "101"
+            - "102"
+            - "103"
     times:
       name: Times
       description: How many times to play the audio. Default 1.
