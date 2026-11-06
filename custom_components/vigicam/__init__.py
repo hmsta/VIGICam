@@ -503,118 +503,25 @@ def _register_services(hass: HomeAssistant) -> None:
         The camera's format limit is WAV mono 8 kHz ≤15 s ≤256 KB (or MP3 ≤64 kbps ≤128 KB).
         Converting everything to 8 kHz WAV avoids bitrate guessing and is always in-spec.
         """
-        audio_bytes: bytes | None = None
+        from homeassistant.components import tts
 
-        # Approach 1: import DATA_TTS_MANAGER from HA so we always use the right key,
-        # regardless of which HA version renamed it.
-        try:
-            from homeassistant.components.tts import DATA_TTS_MANAGER as _TTS_KEY  # type: ignore[attr-defined]
-            _mgr = hass.data.get(_TTS_KEY)
-        except ImportError:
-            _mgr = None
-
-        # Approach 1b: fall back to known key strings if the import didn't work.
-        if _mgr is None:
-            for _key in ("tts_manager", "tts"):
-                _mgr = hass.data.get(_key)
-                if _mgr is not None and hasattr(_mgr, "async_get_tts_audio"):
-                    break
-                _mgr = None
-
-        if _mgr is not None and hasattr(_mgr, "async_get_tts_audio"):
-            for _engine in (tts_engine, tts_engine.removeprefix("tts.")):
-                try:
-                    _ext, audio_bytes = await _mgr.async_get_tts_audio(
-                        _engine, message, language=language or None, options={},
-                    )
-                    if audio_bytes:
-                        break
-                except Exception:
-                    audio_bytes = None
-
-        # Approach 2: module-level async_get_tts_audio (HA 2024.10+ public API).
-        if not audio_bytes:
+        # HA's public route to raw TTS audio, the one its own Assist satellites use. The
+        # engine is tried as given and without "tts.", so both an entity ID and a legacy
+        # provider name ("cloud") work.
+        errors: list[str] = []
+        for engine in dict.fromkeys((tts_engine, tts_engine.removeprefix("tts."))):
             try:
-                from homeassistant.components.tts import async_get_tts_audio as _tts_fn  # type: ignore[attr-defined]
-                _ext, audio_bytes = await _tts_fn(
-                    hass, tts_engine, message, language=language or None,
+                media_id = tts.generate_media_source_id(
+                    hass, message, engine=engine, language=language or None
                 )
-            except (ImportError, Exception):
-                audio_bytes = None
-
-        # Approach 3: tts.get_tts_audio service (available in some HA builds).
-        if not audio_bytes:
-            tts_kwargs: dict = {"engine_id": tts_engine, "message": message}
-            if language:
-                tts_kwargs["language"] = language
-            try:
-                tts_resp = await hass.services.async_call(
-                    "tts", "get_tts_audio", tts_kwargs,
-                    blocking=True, return_response=True,
-                )
-                tts_url = (tts_resp or {}).get("url")
-                if tts_url:
-                    session = async_get_clientsession(hass)
-                    async with session.get(tts_url) as resp:
-                        resp.raise_for_status()
-                        audio_bytes = await resp.read()
-            except Exception:
-                audio_bytes = None
-
-        # Approach 4: entity_components lookup (HA 2025.x+ entity-based TTS).
-        if not audio_bytes:
-            try:
-                _ec = hass.data.get("entity_components", {})
-                _tts_component = _ec.get("tts") if hasattr(_ec, "get") else None
-                if _tts_component and hasattr(_tts_component, "get_entity"):
-                    _tts_entity = _tts_component.get_entity(tts_engine)
-                    if _tts_entity and hasattr(_tts_entity, "async_get_tts_audio"):
-                        _lang = language or getattr(_tts_entity, "default_language", "") or ""
-                        _ext, audio_bytes = await _tts_entity.async_get_tts_audio(
-                            message, _lang, {}
-                        )
-            except Exception:
-                audio_bytes = None
-
-        # Approach 5: brute-force scan hass.data for any object with async_get_tts_audio.
-        if not audio_bytes:
-            for _val in hass.data.values():
-                if hasattr(_val, "async_get_tts_audio"):
-                    for _engine in (tts_engine, tts_engine.removeprefix("tts.")):
-                        try:
-                            _ext, audio_bytes = await _val.async_get_tts_audio(
-                                _engine, message, language=language or None, options={},
-                            )
-                            if audio_bytes:
-                                break
-                        except Exception:
-                            audio_bytes = None
-                    if audio_bytes:
-                        break
-
-        if not audio_bytes:
-            import homeassistant as _ha
-            _ha_version = getattr(_ha, "__version__", "unknown")
-            _tts_keys = []
-            try:
-                _tts_keys = [
-                    str(k) for k in hass.data
-                    if isinstance(k, str) and "tts" in k.lower()
-                ]
-            except Exception:
-                pass
-            _LOGGER.error(
-                "vigicam.speak: all TTS access methods failed for '%s' on HA %s. "
-                "TTS-related hass.data keys: %s. "
-                "Please report this at https://github.com/steveAbratt/VIGICam/issues",
-                tts_engine, _ha_version, _tts_keys,
-            )
-            raise VIGIError(
-                f"Could not get TTS audio from '{tts_engine}' (HA {_ha_version}). "
-                "Check the HA log for diagnostic keys."
-            )
-
-        return await _audio_to_camera_wav(audio_bytes, source_label=tts_engine)
+                _ext, audio_bytes = await tts.async_get_media_source_audio(hass, media_id)
+            except Exception as exc:  # noqa: BLE001  — engines raise their own types
+                errors.append(f"{engine}: {exc}")
+                continue
+            if audio_bytes:
+                return await _audio_to_camera_wav(audio_bytes, source_label=engine)
+            errors.append(f"{engine}: no audio")
+        raise VIGIError(f"no audio from TTS engine '{tts_engine}' ({'; '.join(errors)})")
 
     async def _audio_to_camera_wav(audio_bytes: bytes, source_label: str = "audio") -> bytes:
         """Convert any ffmpeg-readable audio to 8 kHz mono 16-bit PCM WAV.
