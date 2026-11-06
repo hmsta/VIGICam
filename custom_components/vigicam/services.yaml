@@ -335,3 +335,102 @@ delete_audio:
           min: 101
           max: 103
           step: 1
+
+
+ptz_move_to:
+  name: PTZ Move To
+  description: >
+    Move a PTZ camera to an absolute pan/tilt/zoom position. All three values run
+    from -1.0 to 1.0 — they are not degrees.
+    Requires OpenAPI to be enabled on the camera.
+  fields:
+    entity_id:
+      name: Cameras
+      description: Any entity of the camera — e.g. its IP Address sensor if Camera Stream is off. Several cameras can be chosen.
+      required: true
+      selector:
+        entity:
+          integration: vigicam
+          multiple: true
+    pan:
+      name: Pan
+      description: Horizontal position.
+      required: true
+      selector:
+        number:
+          min: -1.0
+          max: 1.0
+          step: 0.01
+          mode: box
+    tilt:
+      name: Tilt
+      description: Vertical position.
+      required: true
+      selector:
+        number:
+          min: -1.0
+          max: 1.0
+          step: 0.01
+          mode: box
+    zoom:
+      name: Zoom
+      description: Zoom position. The camera needs one, so leaving it out sends 0.0 rather than keeping the current zoom.
+      default: 0.0
+      selector:
+        number:
+          min: -1.0
+          max: 1.0
+          step: 0.01
+          mode: box
+
+ptz_save_preset:
+  name: PTZ Save Preset
+  description: >
+    Save the camera's current position as a named preset. Without an id, the first
+    free slot (1–8) is used; if all eight are in use, slot 1 is used again, which likely
+    replaces the preset there.
+    Requires OpenAPI to be enabled on the camera.
+  fields:
+    entity_id:
+      name: Cameras
+      description: Any entity of the camera — e.g. its IP Address sensor if Camera Stream is off. Several cameras can be chosen.
+      required: true
+      selector:
+        entity:
+          integration: vigicam
+          multiple: true
+    name:
+      name: Preset name
+      required: true
+      example: "Front Gate"
+      selector:
+        text:
+    id:
+      name: Slot
+      description: Preset slot 1–8. Leave empty to use the first free slot.
+      selector:
+        number:
+          min: 1
+          max: 8
+          step: 1
+          mode: box
+
+ptz_delete_preset:
+  name: PTZ Delete Preset
+  description: >
+    Delete a preset by name. Requires OpenAPI to be enabled on the camera.
+  fields:
+    entity_id:
+      name: Cameras
+      description: Any entity of the camera — e.g. its IP Address sensor if Camera Stream is off. Several cameras can be chosen.
+      required: true
+      selector:
+        entity:
+          integration: vigicam
+          multiple: true
+    name:
+      name: Preset name
+      description: Name of the preset to delete, exactly as shown in the PTZ Preset select.
+      required: true
+      selector:
+        text:
