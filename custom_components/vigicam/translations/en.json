@@ -73,5 +73,10 @@
       "title": "Frigate camera link lost — {camera_name}",
       "description": "**{camera_name}** was previously detected alongside a Frigate camera at this IP address, but Frigate no longer has a camera here.\n\nIf Frigate was removed or reconfigured, you may want to re-enable **Camera Stream** and **Detection Events** for this camera:\n1. Go to **Settings → Devices & Services → VIGI & InSight Cameras**\n2. Select **{camera_name} → Configure**\n3. Re-enable the relevant feature groups\n\nDismiss this notice once you have decided how to proceed."
     }
+  },
+  "exceptions": {
+    "alarm_needs_output": {
+      "message": "Turn on Alarm Light or Alarm Sound first. The Alarm switch only arms the camera's alarm; with both off it does nothing."
+    }
   }
 }

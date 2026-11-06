@@ -21,6 +21,10 @@ def switches(component, monkeypatch):
         def __init__(self, coordinator, data):
             self.coordinator, self._entry_data = coordinator, data
             self.entity_id = 'switch.test'
+    class ValidationError(Exception):
+        def __init__(self, **kwargs):
+            super().__init__(kwargs.get('translation_key'))
+    module('homeassistant.exceptions', ServiceValidationError=ValidationError)
     module('homeassistant.components.switch', SwitchEntity=type('Switch', (), {}), SwitchEntityDescription=Description)
     module('homeassistant.config_entries', ConfigEntry=object)
     module('homeassistant.const', EntityCategory=SimpleNamespace(CONFIG='config'))
@@ -48,3 +52,22 @@ async def test_fresh_fields_preserved_and_rejected_write_falls_back(switches, co
     with pytest.raises(TimeoutError):
         await entity.async_turn_on()
     api.set_person_detection.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_alarm_requires_output_and_failed_output_is_not_remembered(switches):
+    off = {'enabled': 'off', 'light_alarm_enabled': 'off', 'sound_alarm_enabled': 'off'}
+    api = SimpleNamespace(get_alarm=AsyncMock(return_value=off), set_alarm=AsyncMock(),
+                          set_light_alarm=AsyncMock(side_effect=RuntimeError('rejected')))
+    coord = SimpleNamespace(data={'alarm': off}, async_request_refresh=AsyncMock())
+    data = {'api': api}
+    entities = {d.key: switches.VIGISwitch(coord, data, d) for d in switches.SWITCHES}
+    with pytest.raises(RuntimeError):
+        await entities['light_alarm'].async_turn_on()
+    with pytest.raises(switches.ServiceValidationError, match='alarm_needs_output'):
+        await entities['alarm'].async_turn_on()
+    api.set_alarm.assert_not_awaited()
+    api.get_alarm.return_value = {**off, 'sound_alarm_enabled': 'on'}
+    await entities['alarm'].async_turn_on()
+    api.set_alarm.assert_awaited_once_with(True)
+    assert switches._alarm_has_output({'alarm': {'enabled': 'off'}}, set())
