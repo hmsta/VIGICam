@@ -20,6 +20,7 @@ from .const import (
     CONF_FEATURE_DETECTION_EVENTS,
     CONF_FEATURE_IMAGE_CONTROLS,
     CONF_VERIFY_SSL,
+    CONF_LEGACY_TLS,
     DEFAULT_FEATURE_CAMERA_STREAM,
     DEFAULT_FEATURE_DETECTION_EVENTS,
     DEFAULT_FEATURE_IMAGE_CONTROLS,
@@ -755,15 +756,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     else:
         session = async_create_clientsession(hass, verify_ssl=False)
 
-    camera_api = VIGICamera(ip, username, password, session=session)
+    camera_api = VIGICamera(ip, username, password, session=session,
+                            legacy_tls=entry.data.get(CONF_LEGACY_TLS, False))
     try:
         await camera_api.authenticate()
         device_info = await camera_api.get_device_info()
         presets = await camera_api.get_presets()
         has_event_capture = await camera_api.supports_event_image_capture()
     except VIGIAuthError as exc:
+        await camera_api.close()
         raise ConfigEntryAuthFailed(str(exc)) from exc
     except VIGIError as exc:
+        await camera_api.close()
         raise ConfigEntryNotReady(str(exc)) from exc
 
     # Presets alone are not a PTZ test: a PTZ camera with none saved would look fixed.

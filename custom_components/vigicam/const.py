@@ -114,3 +114,5 @@ SD_ENTITY_SUFFIXES: frozenset[str] = frozenset({
     "sd_record_duration", "sd_oldest_recording", "sd_record_capacity",
     "sd_video_free", "loop_recording",
 })
+
+CONF_LEGACY_TLS = "legacy_tls"

@@ -45,6 +45,58 @@ class VIGIClientRecoveryError(VIGIError):
     reason = "client_id_recovery_failed"
 
 
+# Older firmware offers only static-RSA key exchange suites, which Python's default cipher
+# list leaves out, so against such a camera the strict handshake ends in "sslv3 alert
+# handshake failure" and the camera cannot be added at all. This swaps Python's list for
+# OpenSSL's DEFAULT one (wider: it also allows CBC and SHA-1 suites) and names the two GCM
+# suites the camera uses. Verification is off for these cameras either way.
+_LEGACY_TLS_CIPHERS = "DEFAULT:AES256-GCM-SHA384:AES128-GCM-SHA256:@SECLEVEL=2"
+
+
+def make_ssl_context(legacy_tls: bool = False) -> ssl.SSLContext:
+    """TLS context for talking to a camera: no certificate verification.
+
+    Cameras use a TP-Link internal CA, so verification is off. With *legacy_tls* the
+    cipher list also gets the two static-RSA GCM suites (see _LEGACY_TLS_CIPHERS); the
+    security level stays at 2. Seen on a VIGI C340, firmware 3.0.0 Build 231229. Only used
+    for a camera that has already failed the strict handshake.
+
+    SSLContext() is used directly to avoid the blocking load_default_certs() call that
+    ssl.create_default_context() triggers (HA loop guard, Python 3.14+).
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    if legacy_tls:
+        ctx.set_ciphers(_LEGACY_TLS_CIPHERS)
+    return ctx
+
+
+# OpenSSL reasons for "no cipher suite in common". Anything else (a reset or EOF while a
+# camera is busy or rebooting) must not mark a normal camera as legacy for good.
+_NO_SHARED_CIPHER = frozenset({
+    "SSLV3_ALERT_HANDSHAKE_FAILURE",
+    "NO_SHARED_CIPHER",
+    "NO_CIPHERS_AVAILABLE",
+})
+
+
+def is_tls_handshake_error(exc: BaseException) -> bool:
+    """True for a TLS failure that a certificate-verification switch cannot fix.
+
+    A certificate error (untrusted or self-signed) is handled by turning verification
+    off. What remains, a failed handshake itself (no cipher suite in common), is what the
+    legacy TLS retry is for.
+    """
+    if not isinstance(exc, aiohttp.ClientSSLError) or isinstance(
+        exc, aiohttp.ClientConnectorCertificateError
+    ):
+        return False
+    reason = getattr(getattr(exc, "os_error", None), "reason", None)
+    return reason in _NO_SHARED_CIPHER
+
+
+
 class VIGICamera:
     def __init__(
         self,
@@ -52,7 +104,9 @@ class VIGICamera:
         username: str,
         password: str,
         session: aiohttp.ClientSession | None = None,
+        *, legacy_tls: bool = False,
     ) -> None:
+        self._legacy_tls = legacy_tls
         self._ip = ip
         self._username = username
         self._password = password
@@ -69,16 +123,18 @@ class VIGICamera:
         self._ha_session = session
         self._own_session: aiohttp.ClientSession | None = None
 
+    @property
+    def legacy_tls(self):
+        return self._legacy_tls
+
     def _get_session(self) -> aiohttp.ClientSession:
-        if self._ha_session is not None and not self._ha_session.closed:
+        if self._ha_session is not None and not self._ha_session.closed and not self._legacy_tls:
             return self._ha_session
         # Standalone use (probe scripts, config-flow test) — own no-verify session.
         # SSLContext() is used directly to avoid the blocking load_default_certs()
         # call that ssl.create_default_context() triggers (HA loop guard, Python 3.14+).
         if self._own_session is None or self._own_session.closed:
-            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            ssl_ctx.check_hostname = False
-            ssl_ctx.verify_mode = ssl.CERT_NONE
+            ssl_ctx = make_ssl_context(self._legacy_tls)
             self._own_session = aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(ssl=ssl_ctx),
                 timeout=aiohttp.ClientTimeout(total=TIMEOUT),
