@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -26,3 +27,40 @@ async def test_statusless_getter_and_expired_credentials(component):
     with pytest.raises(mod.VIGIOpenAPIAuthError):
         await api.call('getSwitch', raise_on_error=False)
     assert api._call_raw.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_openapi_calls_share_one_login(component):
+    api = component('openapi').VIGIOpenAPI('unused.invalid', 'user', 'pw')
+    async def auth():
+        await asyncio.sleep(0)
+        return 'fresh'
+    api._do_auth = AsyncMock(side_effect=auth)
+    api._call_raw = AsyncMock(return_value={'errCode': 0})
+    await asyncio.gather(*(api.call('getStatus') for _ in range(10)))
+    api._do_auth.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_late_expiry_response_reuses_already_refreshed_token(component):
+    import time
+    api = component('openapi').VIGIOpenAPI('unused.invalid', 'user', 'pw')
+    api._stok, api._stok_expiry = 'old', time.monotonic() + 60
+    both_started, release_old = asyncio.Event(), asyncio.Event()
+    old_calls = 0
+    async def raw(token, method, params):
+        nonlocal old_calls
+        if token == 'old':
+            old_calls += 1
+            if old_calls == 2:
+                both_started.set()
+            await release_old.wait()
+            return {'errCode': -10002}
+        return {'errCode': 0}
+    api._call_raw = raw
+    api._do_auth = AsyncMock(return_value='fresh')
+    tasks = [asyncio.create_task(api.call('getStatus')) for _ in range(2)]
+    await both_started.wait()
+    release_old.set()
+    await asyncio.gather(*tasks)
+    api._do_auth.assert_awaited_once()

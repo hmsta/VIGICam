@@ -56,6 +56,7 @@ class VIGIOpenAPI:
         self._username = username
         self._password = password
         self._base = f"https://{ip}:{OPENAPI_PORT}"
+        self._auth_lock = asyncio.Lock()
         self._stok: str | None = None
         self._stok_expiry: float = 0.0
 
@@ -104,13 +105,14 @@ class VIGIOpenAPI:
             raise VIGIOpenAPIAuthError(f"doAuth failed (errCode={err})")
         return stok
 
-    async def _ensure_stok(self) -> str:
-        if self._stok and time.monotonic() < self._stok_expiry:
+    async def _ensure_stok(self, expired: str | None = None) -> str:
+        async with self._auth_lock:
+            if self._stok and self._stok != expired and time.monotonic() < self._stok_expiry:
+                return self._stok
+            self._stok = await self._do_auth()
+            self._stok_expiry = time.monotonic() + _STOK_TTL
+            _LOGGER.debug("OpenAPI: new stok for %s (expires in %ds)", self._ip, _STOK_TTL)
             return self._stok
-        self._stok = await self._do_auth()
-        self._stok_expiry = time.monotonic() + _STOK_TTL
-        _LOGGER.debug("OpenAPI: new stok for %s (expires in %ds)", self._ip, _STOK_TTL)
-        return self._stok
 
     async def call(
         self,
@@ -131,9 +133,7 @@ class VIGIOpenAPI:
 
         if self._err_code(result) == -10002:
             _LOGGER.debug("OpenAPI: stok expired on %s, re-authenticating", self._ip)
-            self._stok = None
-            self._stok_expiry = 0.0
-            stok = await self._ensure_stok()
+            stok = await self._ensure_stok(expired=stok)
             result = await self._call_raw(stok, method_name, params)
 
         err = self._err_code(result)
