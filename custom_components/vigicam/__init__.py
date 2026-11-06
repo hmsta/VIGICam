@@ -315,7 +315,7 @@ async def _fetch_audio_bytes(hass: HomeAssistant, url: str) -> tuple[bytes, str]
 
     # A local path must sit inside HA's allowlist (allowlist_external_dirs, media dirs,
     # www). Without this a service call could read any file the HA process can.
-    if not hass.config.is_allowed_path(url):
+    if not await hass.async_add_executor_job(hass.config.is_allowed_path, url):
         raise VIGIError(f"path not allowed by Home Assistant configuration: {url}")
     return await hass.async_add_executor_job(Path(url).read_bytes), url
 
