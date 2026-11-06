@@ -15,6 +15,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api import VIGIAuthError, VIGICamera, VIGIError, is_tls_handshake_error, camera_unique_id, canonical_mac
 from .const import (
     CAMERA_STREAM_SUFFIXES,
+    CONF_DETECTION_IMAGE_AUDIO,
+    DEFAULT_DETECTION_IMAGE_AUDIO,
     CONF_FEATURE_CAMERA_STREAM,
     CONF_FEATURE_DETECTION_EVENTS,
     CONF_FEATURE_IMAGE_CONTROLS,
@@ -128,6 +130,7 @@ def _options_schema(current: dict, suggest_frigate_defaults: bool = False) -> vo
             default=current.get(CONF_STREAM_USE_MAIN, DEFAULT_STREAM_USE_MAIN),
         ): bool,
         vol.Required(CONF_FEATURE_DETECTION_EVENTS, default=detection_default): bool,
+        vol.Optional(CONF_DETECTION_IMAGE_AUDIO, default=current.get(CONF_DETECTION_IMAGE_AUDIO, DEFAULT_DETECTION_IMAGE_AUDIO)): bool,
         vol.Required(
             CONF_FEATURE_IMAGE_CONTROLS,
             default=current.get(CONF_FEATURE_IMAGE_CONTROLS, DEFAULT_FEATURE_IMAGE_CONTROLS),

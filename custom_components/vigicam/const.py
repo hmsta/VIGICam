@@ -116,3 +116,7 @@ SD_ENTITY_SUFFIXES: frozenset[str] = frozenset({
 })
 
 CONF_LEGACY_TLS = "legacy_tls"
+
+# Whether sounds should replace the Last Detection image.
+CONF_DETECTION_IMAGE_AUDIO = "detection_image_audio"
+DEFAULT_DETECTION_IMAGE_AUDIO = False
