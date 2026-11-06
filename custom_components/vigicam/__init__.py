@@ -7,7 +7,7 @@ import logging
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, Platform
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, entity_registry as er
@@ -854,6 +854,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await async_attach_recordings(hass, entry, camera_api, device_info)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         if want_detection:
+            async def stop_events(_event):
+                await asyncio.gather(onvif_events.async_stop(),
+                                     *([openapi_events.async_stop()] if openapi_events else []))
+            entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop_events))
             await onvif_events.async_start()
             if openapi_events:
                 await openapi_events.async_start()

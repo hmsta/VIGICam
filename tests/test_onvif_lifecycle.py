@@ -128,6 +128,26 @@ async def test_stop_cancels_poll_unsubscribes_and_closes(component, client):
 
 
 @pytest.mark.asyncio
+async def test_cancelled_stop_waiter_does_not_interrupt_shared_cleanup(client):
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def unsubscribe():
+        entered.set()
+        await release.wait()
+    client._unsubscribe = AsyncMock(side_effect=unsubscribe)
+    first = asyncio.create_task(client.async_stop())
+    await entered.wait()
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    second = asyncio.create_task(client.async_stop())
+    await asyncio.sleep(0)
+    client._session.close.assert_not_awaited()
+    release.set()
+    await second
+    client._unsubscribe.assert_awaited_once()
+    client._session.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_health_requires_recent_success(component, client, monkeypatch):
     events = component("onvif_events")
     client._task = asyncio.create_task(asyncio.sleep(100))

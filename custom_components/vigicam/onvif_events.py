@@ -105,6 +105,7 @@ class VIGIOnvifEvents:
         self._last_success: float | None = None
         self._connected = False
         self._task: asyncio.Task | None = None
+        self._stop_task: asyncio.Task | None = None
         self._session: aiohttp.ClientSession | None = None
         self._subscription_number = 0
         self._subscription_started: float | None = None
@@ -130,7 +131,7 @@ class VIGIOnvifEvents:
         that was rebooting when HA started left events dead until the integration was
         reloaded by hand; the loop now simply retries.
         """
-        if self._task and not self._task.done():
+        if self._stop_task is not None or (self._task and not self._task.done()):
             return
         _LOGGER.debug(
             "ONVIF client starting camera=%s diagnostics=3 pull_timeout=%ss http_timeout=%ss "
@@ -142,19 +143,18 @@ class VIGIOnvifEvents:
             connector=aiohttp.TCPConnector(),
             trace_configs=[soap_trace_config()],
         )
-        if not await self._subscribe():
-            _LOGGER.warning(
-                "ONVIF subscribe failed for %s — retrying in the background; "
-                "binary sensors will not update in real time until it succeeds",
-                self._ip,
-            )
         self._task = self._hass.async_create_background_task(
             self._poll_loop(),
             f"vigicam_onvif_{self._entry_id}",
         )
 
     async def async_stop(self) -> None:
-        """Stop polling and release resources."""
+        """Share a shielded cleanup task across shutdown, unload and cancellation."""
+        if self._stop_task is None:
+            self._stop_task = asyncio.create_task(self._do_stop())
+        await asyncio.shield(self._stop_task)
+
+    async def _do_stop(self) -> None:
         if self._task and not self._task.done():
             self._task.cancel()
             try:
