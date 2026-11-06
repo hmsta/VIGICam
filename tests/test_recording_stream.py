@@ -286,3 +286,25 @@ async def test_real_loopback_websocket_media_and_cleanup(component):
             assert any(item["params"].get("event_type") == "stream_sequence" for item in seen)
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_identity_change_during_handshake_does_not_start_playback(component):
+    mod = component('recording_stream')
+    socket = FakeSocket(mod)
+    api = SimpleNamespace(_ip='unused.invalid', _username='synthetic', _password='synthetic',
+        _identity_valid=True, get_client_id=AsyncMock(return_value=17),
+        _get_session=lambda: SimpleNamespace(ws_connect=AsyncMock(return_value=socket)))
+    receive = socket.receive_json
+    async def changed_identity():
+        result = await receive()
+        if result.get('type') == 'response':
+            api._identity_valid = False
+        return result
+    socket.receive_json = changed_identity
+    stream = mod.CameraRecordingStream(api, 100, 110)
+    with pytest.raises(mod.RecordingError, match='camera_unavailable'):
+        await stream.start()
+    assert len(socket.sent) == 1  # Authentication only, no playback allocation.
+    assert await stream.stop()
+    assert socket.closed

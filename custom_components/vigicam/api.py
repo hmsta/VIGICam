@@ -330,12 +330,16 @@ class VIGICamera:
         if not self._stok:
             await self._ensure_authenticated()
 
+        if not self._identity_valid and body.get("method") != "get":
+            raise VIGIIdentityError("Camera identity mismatch; command blocked")
         used_stok = self._stok
         resp = await self._post(self._ds_url, body)
         error_code = resp.get("error_code", 0)
 
         if error_code in (-40401, -40415):  # session expired / invalid token
             await self._ensure_authenticated(used_stok)
+            if not self._identity_valid and body.get("method") != "get":
+                raise VIGIIdentityError("Camera identity mismatch; command blocked")
             resp = await self._post(self._ds_url, body)
             error_code = resp.get("error_code", 0)
 

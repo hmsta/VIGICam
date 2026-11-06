@@ -226,7 +226,8 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ip = self.camera._ip
         if await try_openapi(ip, self.camera._username, self.camera._password):
             self.has_openapi = True
-            self.openapi = VIGIOpenAPI(ip, self.camera._username, self.camera._password)
+            self.openapi = VIGIOpenAPI(ip, self.camera._username, self.camera._password,
+                                       write_allowed=lambda: self.camera._identity_valid)
             _LOGGER.info(
                 "OpenAPI is now available on %s — reload the VIGICam integration "
                 "to enable Vehicle Detection and other OpenAPI sensors",

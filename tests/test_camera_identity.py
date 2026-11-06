@@ -33,3 +33,17 @@ def test_entities_keep_config_entry_identity_after_mac_format_changes():
     entity = ns['VIGIEntity'](None, {'device_info': {'mac': 'AA:BB:CC:DD:EE:FF'},
                                   'ip': '192.0.2.1', 'unique_id': 'aa-bb-cc-dd-ee-ff'})
     assert entity._device_id == 'aa-bb-cc-dd-ee-ff'
+
+
+@pytest.mark.asyncio
+async def test_identity_change_while_authenticating_blocks_pending_write(component):
+    mod = component('api')
+    api = mod.VIGICamera('unused.invalid', 'user', 'pw')
+    async def authenticate(*args):
+        api._identity_valid = False
+        api._stok = 'token'
+    api._ensure_authenticated = authenticate
+    api._post = AsyncMock(return_value={'error_code': 0})
+    with pytest.raises(mod.VIGIIdentityError):
+        await api._request({'method': 'set'})
+    api._post.assert_not_awaited()

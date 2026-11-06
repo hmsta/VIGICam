@@ -207,6 +207,8 @@ class CameraRecordingStream:
             auth = await self.ws.receive_json()
             if auth.get("type") != "response" or auth.get("params", {}).get("error_code") != 0:
                 raise RecordingError("stream_auth_failed")
+            if not getattr(self.api, "_identity_valid", True):
+                raise RecordingError("camera_unavailable")
             self.reader = asyncio.create_task(self._receive())
             self.start_sent = True  # Even a timeout while sending can leave a session allocated.
             result = await self._command({"method": "get", "playback": {

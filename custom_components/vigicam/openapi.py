@@ -19,7 +19,7 @@ import hashlib
 import logging
 import ssl
 import time
-from typing import Any
+from typing import Any, Callable
 
 import aiohttp
 
@@ -51,7 +51,8 @@ class VIGIOpenAPICallError(VIGIOpenAPIError):
 class VIGIOpenAPI:
     """Async client for the TP-Link VIGI IPC OpenAPI on port 20443."""
 
-    def __init__(self, ip: str, username: str, password: str) -> None:
+    def __init__(self, ip: str, username: str, password: str, *, write_allowed: Callable[[], bool] | None = None) -> None:
+        self._write_allowed = write_allowed
         self._ip = ip
         self._username = username
         self._password = password
@@ -129,11 +130,13 @@ class VIGIOpenAPI:
         the next poll. Pass raise_on_error=False to inspect the reply yourself.
         """
         stok = await self._ensure_stok()
+        self._check_write_allowed(method_name)
         result = await self._call_raw(stok, method_name, params)
 
         if self._err_code(result) == -10002:
             _LOGGER.debug("OpenAPI: stok expired on %s, re-authenticating", self._ip)
             stok = await self._ensure_stok(expired=stok)
+            self._check_write_allowed(method_name)
             result = await self._call_raw(stok, method_name, params)
 
         err = self._err_code(result)
@@ -148,6 +151,10 @@ class VIGIOpenAPI:
                 raise VIGIOpenAPICallError(method_name, err)
 
         return result
+
+    def _check_write_allowed(self, method_name: str) -> None:
+        if not method_name.startswith("get") and self._write_allowed is not None and not self._write_allowed():
+            raise VIGIOpenAPIError("Camera identity mismatch; command blocked")
 
     @staticmethod
     def err_code(result: dict) -> Any:

@@ -74,3 +74,19 @@ async def test_non_object_openapi_response_is_not_success(component):
     api._call_raw = AsyncMock(return_value=[])
     with pytest.raises(mod.VIGIOpenAPIError):
         await api.call('setSomething', {})
+
+
+@pytest.mark.asyncio
+async def test_openapi_write_rechecks_identity_after_auth(component):
+    mod = component('openapi')
+    allowed = True
+    api = mod.VIGIOpenAPI('unused.invalid', 'user', 'pw', write_allowed=lambda: allowed)
+    async def token():
+        nonlocal allowed
+        allowed = False
+        return 'token'
+    api._ensure_stok = token
+    api._call_raw = AsyncMock(return_value={'errCode': 0})
+    with pytest.raises(mod.VIGIOpenAPIError, match='identity'):
+        await api.call('motorMove', {})
+    api._call_raw.assert_not_awaited()

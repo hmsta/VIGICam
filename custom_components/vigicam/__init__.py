@@ -280,7 +280,7 @@ def _iter_targets(
             # this a preset save would write into the other camera's preset table.
             raise HomeAssistantError(
                 f"vigicam.{service}: a different camera is answering at "
-                f"{data['ip']} — see Settings → Repairs"
+                f"{data['ip']}; update the camera address in the integration"
             )
         targets.append((eid, data))
     return targets
@@ -765,7 +765,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Probe OpenAPI before the first coordinator refresh so smart-detection
     # switch state is available when platform entities are created.
     has_openapi = await try_openapi(ip, username, password)
-    openapi: VIGIOpenAPI | None = VIGIOpenAPI(ip, username, password) if has_openapi else None
+    openapi: VIGIOpenAPI | None = VIGIOpenAPI(ip, username, password, write_allowed=lambda: camera_api._identity_valid) if has_openapi else None
     if not has_openapi:
         _LOGGER.info(
             "VIGICam: OpenAPI not available on %s. "
