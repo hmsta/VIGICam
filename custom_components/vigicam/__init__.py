@@ -885,3 +885,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await data["onvif_ptz"].close()
         await data["api"].close()
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clear this camera's notices, including notices left by earlier versions."""
+    from homeassistant.helpers.issue_registry import async_delete_issue
+
+    for issue in (REPAIRS_SD_CARD_MISSING, REPAIRS_FRIGATE_GONE,
+                  "wrong_camera_at_address", "push_notifications_off"):
+        async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
