@@ -9,7 +9,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
@@ -31,7 +31,6 @@ from .const import (
     IMAGE_CONTROL_SUFFIXES,
     REPAIRS_FRIGATE_GONE,
     REPAIRS_SD_CARD_MISSING,
-    SD_ENTITY_SUFFIXES,
 )
 from .frigate import detect_frigate_camera
 from .coordinator import VIGICoordinator, _detect_sd_card
