@@ -23,7 +23,8 @@ the camera and Home Assistant.
 **Alongside Frigate:** When you add Frigate for recording and advanced detection,
 VIGICam steps back gracefully — streams and detection hand off to Frigate while VIGICam
 retains exclusive control over the functions Frigate can't reach: PTZ, spotlight, image
-tuning, announcements, and alarms. Entities merge onto the Frigate device automatically.
+tuning, announcements, and alarms. VIGICam and Frigate keep separate devices.
+Camera matching is best-effort; choose the feature groups in the camera options.
 
 ---
 

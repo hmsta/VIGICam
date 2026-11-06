@@ -58,6 +58,11 @@ If you have not already, install VIGICam via HACS and add the camera:
 
 ### 3. Configure VIGICam feature groups
 
+Before disabling Camera Stream, change the targets of `vigicam.speak`,
+`vigicam.play_file` and other `vigicam.*` actions to an entity belonging to the
+same VIGICam camera that will remain enabled, such as its IP Address sensor.
+A Frigate entity cannot be used as the target of a `vigicam.*` action.
+
 VIGICam installs with Camera Stream and Detection Events enabled by default. Since
 Frigate is already providing the stream and its own detection, you likely want to
 disable those in VIGICam to avoid duplicates:
@@ -131,7 +136,7 @@ automation:
         entity_id: button.vigi_c540v_alarm_trigger
     - service: vigicam.speak
       data:
-        entity_id: camera.vigi_c540v_stream
+        entity_id: sensor.vigi_c540v_ip_address
         message: "Person detected at the front gate"
         tts_engine: tts.cloud
 ```

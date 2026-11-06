@@ -60,6 +60,11 @@ normally through VIGICam during this time.
 
 ### Step 2 — Update automations that use camera stream entities
 
+Before disabling Camera Stream, change the targets of `vigicam.speak`,
+`vigicam.play_file` and other `vigicam.*` actions to an entity belonging to the
+same VIGICam camera that will remain enabled, such as its IP Address sensor.
+A Frigate entity cannot be used as the target of a `vigicam.*` action.
+
 Anywhere you use `camera.vigi_*_stream` in an automation action (e.g. `camera.record`,
 `camera.snapshot`, `camera.play_stream`), update the entity_id to Frigate's camera
 entity. Frigate creates a camera entity per configured camera.
