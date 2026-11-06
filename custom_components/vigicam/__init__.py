@@ -10,7 +10,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 
@@ -234,22 +234,54 @@ def _wav_duration(wav: bytes) -> float:
     return (len(wav) - _WAV_HEADER_BYTES) / _WAV_BYTES_PER_SECOND
 
 
+class _Outcome:
+    """Per-camera problems in one service call, raised together once every camera has
+    been tried.
+
+    The cameras that worked still get the command; the call then fails, so an
+    automation stops and its trace names the camera and the reason, instead of
+    carrying on as if every camera had done it.
+    """
+
+    def __init__(self, service: str) -> None:
+        self.service = service
+        self.invalid: list[str] = []  # the request can't apply to this camera
+        self.failed: list[str] = []   # the camera, or fetching the audio, failed
+
+    def raise_if_any(self) -> None:
+        if self.failed:
+            raise HomeAssistantError(
+                f"vigicam.{self.service} failed: " + "; ".join(self.failed + self.invalid)
+            )
+        if self.invalid:
+            raise ServiceValidationError(
+                f"vigicam.{self.service}: " + "; ".join(self.invalid)
+            )
+
 def _iter_targets(
     hass: HomeAssistant, call: ServiceCall, service: str
 ) -> list[tuple[str, dict]]:
     """Return [(entity_id, entry_data), ...] for every camera the call targets.
 
     entity_id accepts a single id or a list, so one service call can address
-    several cameras. Entities we do not own are logged and skipped rather than
-    aborting the whole call.
+    several cameras. An entity that isn't a VIGICam camera, or a camera that fails the
+    identity check, aborts the whole call before anything is sent to any camera.
     """
     raw = call.data["entity_id"]
     targets: list[tuple[str, dict]] = []
     for eid in (raw if isinstance(raw, list) else [raw]):
         data = _entry_data_for_entity(hass, eid)
         if data is None:
-            _LOGGER.error("vigicam.%s: cannot find camera for %s", service, eid)
-            continue
+            raise ServiceValidationError(
+                f"vigicam.{service}: {eid} is not a VIGICam camera entity"
+            )
+        if not data["api"]._identity_valid:
+            # Services bypass entities, so unavailable entities don't stop them. Without
+            # this a preset save would write into the other camera's preset table.
+            raise HomeAssistantError(
+                f"vigicam.{service}: a different camera is answering at "
+                f"{data['ip']} — see Settings → Repairs"
+            )
         targets.append((eid, data))
     return targets
 
@@ -327,10 +359,10 @@ def _entry_data_for_entity(hass: HomeAssistant, entity_id: str) -> dict | None:
     """Return entry_data for the config entry that owns *entity_id*, or None."""
     ent_reg = er.async_get(hass)
     entry = ent_reg.async_get(entity_id)
-    if entry and entry.config_entry_id:
+    if entry and entry.platform == DOMAIN and entity_id.startswith("camera.") and entry.config_entry_id:
         data = hass.data[DOMAIN].get(entry.config_entry_id)
         if data and not data["api"]._identity_valid:
-            raise VIGIError("Camera identity mismatch; command blocked")
+            raise HomeAssistantError("Camera identity mismatch; command blocked")
         return data
     return None
 
@@ -361,9 +393,10 @@ def _register_services(hass: HomeAssistant) -> None:
         duration = call.data.get("duration")
         pan_v, tilt_v, zoom_v = _DIRECTION_VECTORS[call.data["direction"]]
 
+        outcome = _Outcome("ptz")
         for eid, data in _iter_targets(hass, call, "ptz"):
             if not data.get("onvif_ptz"):
-                _LOGGER.error("vigicam.ptz: no PTZ support for %s", eid)
+                outcome.invalid.append(f"{eid} has no PTZ")
                 continue
             ptz: VIGIOnvifPtz = data["onvif_ptz"]
             data["coordinator"].last_preset = None
@@ -374,36 +407,42 @@ def _register_services(hass: HomeAssistant) -> None:
                 else:
                     await ptz.continuous_move(pan_v * speed, tilt_v * speed, zoom_v * speed)
             except Exception as exc:
-                _LOGGER.error("vigicam.ptz failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
                 continue
+        outcome.raise_if_any()
 
     async def handle_ptz_stop(call: ServiceCall) -> None:
+        outcome = _Outcome("ptz_stop")
         for eid, data in _iter_targets(hass, call, "ptz_stop"):
             if not data.get("onvif_ptz"):
+                outcome.invalid.append(f"{eid} has no PTZ")
                 continue
             try:
                 await data["onvif_ptz"].stop()
             except Exception as exc:
-                _LOGGER.error("vigicam.ptz_stop failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     async def handle_goto_preset(call: ServiceCall) -> None:
         preset_name = call.data["preset"]
+        outcome = _Outcome("goto_preset")
         for eid, data in _iter_targets(hass, call, "goto_preset"):
             presets: list[dict] = data.get("presets", [])
             preset = next((p for p in presets if p["name"] == preset_name), None)
             if not preset:
-                _LOGGER.error(
-                    "vigicam.goto_preset: preset '%s' not found on %s (available: %s)",
-                    preset_name, eid, [p["name"] for p in presets],
+                outcome.invalid.append(
+                    f"no preset '{preset_name}' on {eid} "
+                    f"(available: {', '.join(p['name'] for p in presets) or 'none'})"
                 )
                 continue
             try:
                 await data["api"].goto_preset(preset["id"])
             except Exception as exc:
-                _LOGGER.error("vigicam.goto_preset failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
                 continue
             data["coordinator"].last_preset = preset_name
             data["coordinator"].async_update_listeners()
+        outcome.raise_if_any()
 
     async def handle_upload_audio(call: ServiceCall) -> None:
         targets = _iter_targets(hass, call, "upload_audio")
@@ -418,20 +457,24 @@ def _register_services(hass: HomeAssistant) -> None:
             raw_bytes, source = await _fetch_audio_bytes(hass, call.data["url"])
             wav = await _audio_to_camera_wav(raw_bytes, source_label=source)
         except Exception as exc:
-            _LOGGER.error("vigicam.upload_audio: could not load %s: %s", call.data["url"], exc)
-            return
+            raise HomeAssistantError(
+                f"vigicam.upload_audio: could not load {call.data['url']}: {exc}"
+            ) from exc
         duration = _wav_duration(wav)
         _LOGGER.debug("vigicam.upload_audio: %d B (%.1fs) to slot %d", len(wav), duration, slot)
 
+        outcome = _Outcome("upload_audio")
         for eid, data in targets:
             try:
                 await data["api"].upload_audio(slot, name, wav)
                 if play:
                     await data["api"].play_audio(slot, audio_duration=duration)
             except Exception as exc:
-                _LOGGER.error("vigicam.upload_audio failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     async def handle_play_audio(call: ServiceCall) -> None:
+        outcome = _Outcome("play_audio")
         for eid, data in _iter_targets(hass, call, "play_audio"):
             try:
                 await data["api"].play_audio(
@@ -440,16 +483,19 @@ def _register_services(hass: HomeAssistant) -> None:
                     pause=call.data["pause"],
                 )
             except Exception as exc:
-                _LOGGER.error("vigicam.play_audio failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     async def handle_delete_audio(call: ServiceCall) -> None:
         slot = call.data["slot"]
+        outcome = _Outcome("delete_audio")
         for eid, data in _iter_targets(hass, call, "delete_audio"):
             try:
                 await data["api"].delete_audio(slot)
                 _LOGGER.debug("vigicam.delete_audio: deleted slot %d on %s", slot, eid)
             except Exception as exc:
-                _LOGGER.error("vigicam.delete_audio failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     async def _tts_to_camera_wav(tts_engine: str, message: str, language: str) -> bytes:
         """Generate TTS audio and convert it to 8 kHz mono 16-bit PCM WAV.
@@ -630,11 +676,11 @@ def _register_services(hass: HomeAssistant) -> None:
                 call.data.get("language", ""),
             )
         except Exception as exc:
-            _LOGGER.error("vigicam.speak: TTS generation failed: %s", exc)
-            return
+            raise HomeAssistantError(f"vigicam.speak: TTS generation failed: {exc}") from exc
         duration = _wav_duration(wav)
         _LOGGER.debug("vigicam.speak: WAV %d B, %.1fs to slot %d", len(wav), duration, slot)
 
+        outcome = _Outcome("speak")
         for eid, data in targets:
             try:
                 await _replace_and_play(
@@ -642,7 +688,8 @@ def _register_services(hass: HomeAssistant) -> None:
                     call.data["times"], call.data["pause"],
                 )
             except Exception as exc:
-                _LOGGER.error("vigicam.speak failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     async def handle_play_file(call: ServiceCall) -> None:
         targets = _iter_targets(hass, call, "play_file")
@@ -655,11 +702,13 @@ def _register_services(hass: HomeAssistant) -> None:
             raw_bytes, source = await _fetch_audio_bytes(hass, call.data["url"])
             wav = await _audio_to_camera_wav(raw_bytes, source_label=source)
         except Exception as exc:
-            _LOGGER.error("vigicam.play_file: could not load %s: %s", call.data["url"], exc)
-            return
+            raise HomeAssistantError(
+                f"vigicam.play_file: could not load {call.data['url']}: {exc}"
+            ) from exc
         duration = _wav_duration(wav)
         _LOGGER.debug("vigicam.play_file: WAV %d B, %.1fs to slot %d", len(wav), duration, slot)
 
+        outcome = _Outcome("play_file")
         for eid, data in targets:
             try:
                 await _replace_and_play(
@@ -667,7 +716,8 @@ def _register_services(hass: HomeAssistant) -> None:
                     call.data["times"], call.data["pause"],
                 )
             except Exception as exc:
-                _LOGGER.error("vigicam.play_file failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     async def handle_ptz_move_to(call: ServiceCall) -> None:
         coords = {
@@ -675,22 +725,25 @@ def _register_services(hass: HomeAssistant) -> None:
             "y_coord": call.data["tilt"],
             "z_coord": call.data["zoom"],
         }
+        outcome = _Outcome("ptz_move_to")
         for eid, data in _iter_targets(hass, call, "ptz_move_to"):
             if not data.get("has_ptz") or not data.get("openapi"):
-                _LOGGER.error("vigicam.ptz_move_to: requires PTZ + OpenAPI for %s", eid)
+                outcome.invalid.append(f"{eid} needs PTZ and OpenAPI")
                 continue
             try:
                 await data["openapi"].call("motorMove", coords)
                 data["coordinator"].last_preset = None
                 data["coordinator"].async_update_listeners()
             except Exception as exc:
-                _LOGGER.error("vigicam.ptz_move_to failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     async def handle_ptz_save_preset(call: ServiceCall) -> None:
         name = call.data["name"]
+        outcome = _Outcome("ptz_save_preset")
         for eid, data in _iter_targets(hass, call, "ptz_save_preset"):
             if not data.get("has_ptz") or not data.get("openapi"):
-                _LOGGER.error("vigicam.ptz_save_preset: requires PTZ + OpenAPI for %s", eid)
+                outcome.invalid.append(f"{eid} needs PTZ and OpenAPI")
                 continue
             openapi = data["openapi"]
             # Re-read per camera: an auto-allocated id depends on that camera's presets.
@@ -701,34 +754,37 @@ def _register_services(hass: HomeAssistant) -> None:
                     used_ids = {int(p["id"]) for p in existing if p["id"].isdigit()}
                     preset_id = next((i for i in range(1, 9) if i not in used_ids), 1)
                 await openapi.call("setPresetPoint", {"id": str(preset_id), "name": name})
-                data["coordinator"].presets = []  # invalidate cache; select refreshes on next poll
+                data["coordinator"].presets = []
                 _LOGGER.debug(
                     "vigicam.ptz_save_preset: saved '%s' as id %d on %s", name, preset_id, eid
                 )
             except Exception as exc:
-                _LOGGER.error("vigicam.ptz_save_preset failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     async def handle_ptz_delete_preset(call: ServiceCall) -> None:
         name = call.data["name"]
+        outcome = _Outcome("ptz_delete_preset")
         for eid, data in _iter_targets(hass, call, "ptz_delete_preset"):
             if not data.get("has_ptz") or not data.get("openapi"):
-                _LOGGER.error("vigicam.ptz_delete_preset: requires PTZ + OpenAPI for %s", eid)
+                outcome.invalid.append(f"{eid} needs PTZ and OpenAPI")
                 continue
             openapi = data["openapi"]
             try:
                 presets = await _openapi_get_presets(openapi)
                 preset = next((p for p in presets if p["name"] == name), None)
                 if not preset:
-                    _LOGGER.error(
-                        "vigicam.ptz_delete_preset: preset '%s' not found on %s (available: %s)",
-                        name, eid, [p["name"] for p in presets],
+                    outcome.invalid.append(
+                        f"no preset '{name}' on {eid} "
+                        f"(available: {', '.join(p['name'] for p in presets) or 'none'})"
                     )
                     continue
                 await openapi.call("removePresetPoint", {"id": preset["id"]})
                 data["coordinator"].presets = []
                 _LOGGER.debug("vigicam.ptz_delete_preset: deleted preset '%s' on %s", name, eid)
             except Exception as exc:
-                _LOGGER.error("vigicam.ptz_delete_preset failed for %s: %s", eid, exc)
+                outcome.failed.append(f"{eid}: {exc}")
+        outcome.raise_if_any()
 
     hass.services.async_register(DOMAIN, "ptz", handle_ptz, schema=_PTZ_SCHEMA)
     hass.services.async_register(DOMAIN, "ptz_stop", handle_ptz_stop, schema=_PTZ_STOP_SCHEMA)
