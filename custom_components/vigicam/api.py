@@ -190,11 +190,14 @@ class VIGICamera:
     async def _post(self, url: str, body: dict) -> dict:
         session = self._get_session()
         try:
-            async with session.post(url, json=body) as resp:
-                return await resp.json(content_type=None)
+            async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=TIMEOUT)) as resp:
+                result = await resp.json(content_type=None)
+                if not isinstance(result, dict):
+                    raise ValueError("Camera reply must be an object")
+                return result
         except (aiohttp.ClientSSLError, aiohttp.ClientConnectorCertificateError):
             raise  # Let SSL errors propagate as-is so config flow can retry without SSL
-        except (aiohttp.ClientError, TimeoutError) as exc:
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             raise VIGIError(f"HTTP error communicating with {self._ip}: {exc}") from exc
 
     def _encrypt_password(self, nonce: str, key_b64: str) -> str:

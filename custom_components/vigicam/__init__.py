@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import aiohttp
 
 import voluptuous as vol
 
@@ -770,7 +771,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except VIGIAuthError as exc:
         await camera_api.close()
         raise ConfigEntryAuthFailed(str(exc)) from exc
-    except VIGIError as exc:
+    except (VIGIError, aiohttp.ClientError, TimeoutError, ValueError) as exc:
         await camera_api.close()
         raise ConfigEntryNotReady(str(exc)) from exc
 
