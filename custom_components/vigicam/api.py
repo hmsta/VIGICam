@@ -464,7 +464,10 @@ class VIGICamera:
 
     async def get_device_info(self) -> dict:
         resp = await self.get("device_info", "basic_info")
-        return resp.get("basic_info", resp)
+        info = resp.get("basic_info", resp)
+        if not isinstance(info, dict) or not any(key not in {"error_code", "errCode"} for key in info):
+            raise VIGIError("Camera returned no usable device information")
+        return info
 
     # ── Motion detection ──────────────────────────────────────────────────────
 

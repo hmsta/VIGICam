@@ -120,6 +120,8 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 batch = None
         # Identity must be verified before using any other returned state.
         results["device_info"] = batch["device_info"] if batch is not None else await self.camera.get_device_info()
+        if not isinstance(results["device_info"], dict) or not results["device_info"]:
+            raise VIGIError("Camera returned no usable device information")
         if self.config_entry is not None:
             self.camera.check_identity(results["device_info"], self.config_entry.unique_id)
         for key, method in getters.items():

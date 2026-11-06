@@ -62,3 +62,13 @@ async def test_repeated_batch_rejection_uses_legacy_reads(polling, component):
     assert api.get_many.await_count == 3
     assert api.get_device_info.await_count == 4
     assert not coord._batch_enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad', [{}, [], None])
+async def test_legacy_empty_device_info_fails_poll(polling, bad):
+    coord, api, _ = polling
+    coord._batch_enabled = False
+    api.get_device_info.return_value = bad
+    with pytest.raises(RuntimeError, match='device information'):
+        await coord._async_update_data()
