@@ -73,6 +73,8 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
         self._cached_image: bytes | None = None
         self._image_last_updated: datetime | None = None
         self._grabbing = False
+        self._grab_task: asyncio.Task | None = None
+        self._removed = False
         self._unsub_dispatcher: object = None
         self._attr_extra_state_attributes: dict = {}
         self._has_event_capture: bool = entry_data.get("has_event_capture", False)
@@ -97,13 +99,20 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
         )
 
     async def async_will_remove_from_hass(self) -> None:
-        if self._fallback_task:
-            self._fallback_task.cancel()
-            await asyncio.gather(self._fallback_task, return_exceptions=True)
-            self._fallback_task = None
+        self._removed = True
         if self._unsub_dispatcher:
             self._unsub_dispatcher()
             self._unsub_dispatcher = None
+        tasks = [task for task in (self._fallback_task, self._grab_task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._fallback_task = self._grab_task = None
+        await super().async_will_remove_from_hass()
+
+    def _can_grab(self) -> bool:
+        api = self._entry_data["api"]
+        return not self._removed and not api.sd_lock.locked() and getattr(api, "_identity_valid", True)
 
     @callback
     def _handle_event(self, event: dict) -> None:
@@ -130,14 +139,14 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
             self._start_grab(event)
 
     def _start_grab(self, event: dict) -> None:
-        if self._grabbing:
+        if self._grabbing or not self._can_grab():
             return
         self._grabbing = True
-        self.hass.async_create_task(self._grab_frame(event))
+        self._grab_task = self.hass.async_create_task(self._grab_frame(event))
 
     async def _grab_frame(self, event: dict) -> None:
         try:
-            if self._entry_data["api"].sd_lock.locked() or not getattr(self._entry_data["api"], "_identity_valid", True):
+            if not self._can_grab():
                 return
             if self._has_event_capture:
                 await self._grab_event_image(event)
@@ -152,6 +161,8 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
         event_type = event["type"]
         area = event.get("area")
         await asyncio.sleep(_POST_EVENT_DELAY_SF)
+        if not self._can_grab():
+            return
         try:
             ffmpeg_bin = get_ffmpeg_manager(self.hass).binary
         except Exception:
@@ -190,6 +201,8 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
         event_type = event["type"]
         area = event.get("area")
         await asyncio.sleep(_POST_EVENT_DELAY_RTSP)
+        if not self._can_grab():
+            return
         try:
             ffmpeg_bin = get_ffmpeg_manager(self.hass).binary
         except Exception:
