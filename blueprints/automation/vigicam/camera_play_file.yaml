@@ -39,10 +39,9 @@ blueprint:
         trigger: {}
     camera_entity:
       name: Camera
-      description: The VIGI camera to play the audio through.
+      description: Any entity of the VIGI camera, such as its IP Address sensor when Camera Stream is disabled.
       selector:
         entity:
-          domain: camera
           integration: vigicam
     media_url:
       name: Audio file URL or path
@@ -92,7 +91,7 @@ blueprint:
       default: 1
       selector:
         number:
-          min: 0
+          min: 0.5
           max: 30
           step: 0.5
           unit_of_measurement: s
@@ -100,7 +99,7 @@ blueprint:
 trigger: !input trigger_config
 
 action:
-  - service: vigicam.play_file
+  - action: vigicam.play_file
     data:
       entity_id: !input camera_entity
       url: !input media_url
