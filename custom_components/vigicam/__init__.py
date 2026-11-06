@@ -588,9 +588,9 @@ def _register_services(hass: HomeAssistant) -> None:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        pcm_data, stderr = await proc.communicate(input=audio_bytes)
+        pcm_data, stderr = await communicate_or_kill(proc, 20, input=audio_bytes)
         if proc.returncode != 0 or not pcm_data:
-            raise VIGIError(f"ffmpeg conversion failed for {source_label}: {stderr.decode()[:200]}")
+            raise VIGIError(f"ffmpeg conversion failed or timed out for {source_label}: {(stderr or b'').decode(errors='replace')[:200]}")
 
         import struct
         _sr, _ch, _bits = 8000, 1, 16
