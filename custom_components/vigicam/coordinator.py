@@ -145,6 +145,9 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if batch is not None:
             self._batch_worked = True
 
+        # This is a read-only "do" command and cannot join the "get" batch.
+        await safe_get("connection_info", self.camera.get_connection_info())
+
         if self.has_ptz:
             # Refresh periodically, not just once: presets added or renamed in the camera's
             # own web UI or the VIGI app would otherwise never reach HA.
@@ -195,7 +198,7 @@ class VIGICoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Keep short-lived read failures from inventing "off" states. Storage has
         # explicit availability semantics and must never use a cached success here.
         for key, value in list(results.items()):
-            if key in {"storage", "openapi_sd", "presets"}:
+            if key in {"storage", "openapi_sd", "presets", "connection_info"}:
                 continue
             if value:
                 self._last_good[key] = value

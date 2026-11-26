@@ -52,6 +52,7 @@ TO_REDACT = {
     "netmask",
     "dns",
     "ssid",
+    "bssid",
     "hostname",
     "latitude",
     "longitude",

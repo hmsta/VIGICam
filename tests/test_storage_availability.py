@@ -18,7 +18,7 @@ async def test_storage_timeout_preserves_presence_but_marks_unavailable(componen
     monkeypatch.setitem(sys.modules, mod.__name__, mod)
     module = component("coordinator")
     names = ["device_info", "motion_detection", "image_switch", "image_common", "alarm", "led", "audio_speaker",
-             "audio_microphone", "storage", "tamper", "network", "lens_mask"]
+             "audio_microphone", "storage", "tamper", "network", "lens_mask", "connection_info"]
     api = SimpleNamespace(**{f"get_{name}": AsyncMock(return_value={}) for name in names})
     api.get_device_info.return_value = {"mac": "AABBCCDDEEFF"}
     api.get_storage.return_value = {"status": "normal"}

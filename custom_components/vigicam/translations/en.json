@@ -80,5 +80,18 @@
     "alarm_needs_output": {
       "message": "Turn on Alarm Light or Alarm Sound first. The Alarm switch only arms the camera's alarm; with both off it does nothing."
     }
+  },
+  "entity": {
+    "sensor": {
+      "wifi_signal": {
+        "name": "Wi-Fi signal",
+        "state": {
+          "no_signal": "No signal",
+          "weak": "Weak",
+          "medium": "Medium",
+          "strong": "Strong"
+        }
+      }
+    }
   }
 }

@@ -852,3 +852,8 @@ class VIGICamera:
     async def get_network(self) -> dict:
         resp = await self.get("network", "wan")
         return resp.get("wan", resp)
+
+    async def get_connection_info(self) -> dict:
+        """Read the active connection, including Wi-Fi signal level and AP."""
+        resp = await self.do("network", {"get_connection_type": None})
+        return {key: resp[key] for key in ("link_type", "rssi", "ssid", "bssid") if key in resp}

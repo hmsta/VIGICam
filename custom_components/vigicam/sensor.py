@@ -1,4 +1,4 @@
-"""Sensor entities for VIGI cameras — SD card storage and firmware."""
+"""Sensor entities for VIGI cameras — storage and device diagnostics."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .entity import VIGIEntity, _clean_firmware
+from .entity import VIGIEntity, _clean_firmware, _decode
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -83,6 +83,25 @@ def _unix_to_datetime(value) -> datetime | None:
 
 
 _SD_CARD_KEYS = {"sd_used_percent", "sd_total", "sd_free", "sd_status"}
+_WIFI_KEYS = {"wifi_signal", "wifi_ssid", "wifi_bssid"}
+# Camera web UI mapping: these are categories, not dBm measurements.
+_WIFI_SIGNAL_LEVELS = {
+    "-1": "no_signal", "0": "weak", "1": "weak",
+    "2": "medium", "3": "strong", "4": "strong",
+}
+
+
+def _wifi_value(data: dict, field: str) -> str | None:
+    """Ignore stale Wi-Fi fields when the active connection is wired."""
+    info = data.get("connection_info", {})
+    if info.get("link_type") != "wifi":
+        return None
+    value = info.get(field)
+    if field == "rssi":
+        return _WIFI_SIGNAL_LEVELS.get(str(value))
+    if not isinstance(value, str) or not value:
+        return None
+    return _decode(value) if field == "ssid" else value
 
 SENSORS: tuple[VIGISensorDescription, ...] = (
     VIGISensorDescription(
@@ -136,6 +155,29 @@ SENSORS: tuple[VIGISensorDescription, ...] = (
             d.get("network", {}).get("wan_type", ""),
             d.get("network", {}).get("wan_type"),
         ),
+    ),
+    VIGISensorDescription(
+        key="wifi_signal",
+        translation_key="wifi_signal",
+        device_class=SensorDeviceClass.ENUM,
+        options=["no_signal", "weak", "medium", "strong"],
+        icon="mdi:wifi",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: _wifi_value(d, "rssi"),
+    ),
+    VIGISensorDescription(
+        key="wifi_ssid",
+        name="Wi-Fi SSID",
+        icon="mdi:wifi",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: _wifi_value(d, "ssid"),
+    ),
+    VIGISensorDescription(
+        key="wifi_bssid",
+        name="Wi-Fi BSSID",
+        icon="mdi:access-point-network",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: _wifi_value(d, "bssid"),
     ),
     VIGISensorDescription(
         key="mac_address",
@@ -242,6 +284,8 @@ class VIGISensor(VIGIEntity, SensorEntity):
         if not super().available:
             return False
         key = self.entity_description.key
+        if key in _WIFI_KEYS:
+            return (self.coordinator.data or {}).get("connection_info", {}).get("link_type") == "wifi"
         if key in _SD_CARD_KEYS:
             return self.coordinator.storage_available
         if any(desc.key == key for desc in OPENAPI_SD_SENSORS):

@@ -14,7 +14,7 @@ def polling(component, monkeypatch):
     mod.UpdateFailed = RuntimeError
     monkeypatch.setitem(sys.modules, mod.__name__, mod)
     names = ['device_info', 'motion_detection', 'image_switch', 'image_common', 'alarm', 'led',
-             'audio_speaker', 'audio_microphone', 'storage', 'tamper', 'network', 'lens_mask']
+             'audio_speaker', 'audio_microphone', 'storage', 'tamper', 'network', 'lens_mask', 'connection_info']
     api = SimpleNamespace(**{f'get_{name}': AsyncMock(return_value={'enabled': 'on'}) for name in names})
     batch = {key: {'enabled': 'on'} for key in ['device_info', 'motion', 'image_switch', 'image_common',
         'alarm', 'led', 'speaker', 'microphone', 'storage', 'tamper', 'network', 'lens_mask']}
@@ -82,3 +82,29 @@ async def test_flat_openapi_replies_are_used(polling):
     data = await coord._fetch_all()
     assert data['openapi_people'] == {'enabled': 'on'}
     assert data['openapi_vehicle'] == {'enabled': 'on'}
+
+
+@pytest.mark.asyncio
+async def test_wifi_query_is_separate_from_batch_and_does_not_retain_stale_data(polling, component):
+    coord, api, _ = polling
+    api.get_connection_info.return_value = {'link_type': 'wifi', 'rssi': '3', 'ssid': 'Test'}
+    assert (await coord._fetch_all())['connection_info']['rssi'] == '3'
+    assert 'connection_info' not in api.get_many.call_args.args[0]
+    assert coord._batch_enabled
+    api.get_connection_info.side_effect = component('api').VIGIError('unsupported or unavailable')
+    result = await coord._fetch_all()
+    assert result['connection_info'] == {}
+    assert result['motion'] == {'enabled': 'on'}
+    assert coord._batch_enabled
+    api.get_connection_info.side_effect = None
+    api.get_connection_info.return_value = {'link_type': 'ethernet'}
+    assert (await coord._fetch_all())['connection_info'] == {'link_type': 'ethernet'}
+
+
+@pytest.mark.asyncio
+async def test_wifi_auth_error_is_not_swallowed(polling, component):
+    coord, api, _ = polling
+    error = component('api').VIGIAuthError
+    api.get_connection_info.side_effect = error('expired credentials')
+    with pytest.raises(error):
+        await coord._fetch_all()
