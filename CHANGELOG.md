@@ -12,6 +12,18 @@ Versions follow [Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-27
+
+- Promote the event-focused SD recordings viewer to the fork's `main` branch.
+- Register the bundled card resource automatically at integration startup,
+  independently of camera connectivity and the playback option. Update resource
+  versions and reuse existing manual entries without duplicates.
+- Support YAML-managed resources through HA's frontend module API.
+- Include native recording thumbnails, event filters, synchronized camera
+  comparison, playback speed controls, digital zoom and TS downloads.
+- Include Wi-Fi diagnostics and bounded playback cleanup without permanent
+  local blocking after a missing camera stop acknowledgement.
+
 ---
 
 ## [0.7.4] - 2026-09-23

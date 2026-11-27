@@ -40,6 +40,7 @@ from .onvif_ptz import DEFAULT_SPEED, VIGIOnvifPtz
 from .openapi import VIGIOpenAPI, try_openapi
 from .openapi_events import VIGIOpenAPIEventListener
 from .recording_http import DATA_KEY as RECORDINGS_KEY, async_attach_recordings
+from .recording_frontend import async_register_card
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -719,6 +720,12 @@ def _register_services(hass: HomeAssistant) -> None:
 
 
 # ── Setup / teardown ──────────────────────────────────────────────────────────
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Make the card available even while a camera is offline or playback is off."""
+    await async_register_card(hass)
+    return True
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Remove entities that belong to disabled feature groups before creating

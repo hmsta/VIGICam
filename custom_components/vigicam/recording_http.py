@@ -4,11 +4,10 @@ from __future__ import annotations
 import asyncio
 from contextlib import nullcontext
 from datetime import date
-from pathlib import Path
 
 from aiohttp import web
 from homeassistant.auth.permissions.const import POLICY_READ
-from homeassistant.components.http import HomeAssistantView, StaticPathConfig
+from homeassistant.components.http import HomeAssistantView
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.helpers import entity_registry as er
 
@@ -16,6 +15,7 @@ from .api import VIGIAuthError, VIGIError
 from .const import DOMAIN
 from .recording_catalog import RecordingError, error_reason
 from .recording_manager import RecordingManager
+from .recording_frontend import async_register_static
 from .recording_thumbnail import ThumbnailService, event_id, event_metadata
 
 DATA_KEY = f"{DOMAIN}_recordings"
@@ -254,9 +254,7 @@ class RecordingRegistry:
             if self._closing:
                 raise RecordingError("camera_unavailable")
             if not self.registered:
-                await self.hass.http.async_register_static_paths([
-                    StaticPathConfig("/vigicam-recordings", str(Path(__file__).parent / "frontend"), False)
-                ])
+                await async_register_static(self.hass)
                 self.hass.http.register_view(RecordingViews(self.hass, self))
                 self.hass.http.register_view(RecordingStreamView(self.hass, self))
                 self.hass.http.register_view(RecordingDownloadView(self.hass, self))

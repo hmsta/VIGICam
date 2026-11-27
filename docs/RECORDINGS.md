@@ -218,13 +218,16 @@ layout test is not an Android/iOS video compatibility test.
 
 ## Installation for supervised HA testing
 
-Nothing in this branch automatically deploys or installs the viewer.
+Installing the integration registers the bundled card automatically. It does not
+create dashboards or start camera playback.
 
 1. Install the reviewed integration in a test HA environment and restart HA.
 2. In the camera integration's Configure dialog, enable **Recordings viewer
    (experimental, SD playback)** for the test camera. It defaults to off.
-3. Add a dashboard JavaScript module resource:
-   `/vigicam-recordings/vigicam-recordings.js?v=0.8.0b1`.
+3. Refresh the dashboard/app frontend. The integration registers and versions
+   `/vigicam-recordings/vigicam-recordings.js` automatically, reusing any manual
+   entry for that path and removing duplicate entries. YAML resource lists remain
+   untouched; the frontend module API loads the card in that mode.
 4. Add the card:
 
 ```yaml

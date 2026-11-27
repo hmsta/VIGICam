@@ -1,5 +1,5 @@
 /* VIGICam recordings viewer: event browsing and synchronized playback. */
-import {VigiRecordingsBase as Base} from "./vigicam-player-base.js?v=0.8.0b1";
+import {VigiRecordingsBase as Base} from "./vigicam-player-base.js?v=0.8.0";
 const make = (tag, text, attrs = {}) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;

@@ -129,9 +129,8 @@ and Wi-Fi diagnostics. The upstream HACS default-store entry installs
    beta/pre-release versions when installing a beta.
 3. Download the release and restart Home Assistant.
 
-HACS installs the published `vigicam.zip` asset. A release can be tagged from
-a development branch; merging that branch into `main` is not required.
-A pushed feature branch alone is not a published HACS version.
+HACS installs the published `vigicam.zip` asset. The recordings viewer is included
+on `main`; install the latest normal release for updates without beta settings.
 
 If HACS currently manages the upstream repository, switch its tracking to this
 fork before updating. Both repositories install the same `vigicam` domain and
@@ -148,13 +147,10 @@ source archive. Do not leave the ZIP unopened in `custom_components`.
 ### Recordings dashboard
 
 Enable **Recordings viewer (experimental, SD playback)** in each camera's
-Configure dialog. Add this dashboard resource as a **JavaScript module**:
-
-```text
-/vigicam-recordings/vigicam-recordings.js?v=0.8.0b1
-```
-
-Then add a card:
+Configure dialog. The integration automatically registers the card's JavaScript
+resource at startup and updates its version when upgraded. Existing manual
+resource entries are reused. Refresh the dashboard/app after upgrading, then
+add a **Manual** card (or select **VIGICam Recordings** in the card picker):
 
 ```yaml
 type: custom:vigicam-recordings-card
@@ -165,7 +161,8 @@ view_id: resort
 Opening the card shows today's events for the last main camera without autoplay.
 Click an event to play it; use **Add cameras** for synchronized comparison.
 The existing live-camera cards and entities are unchanged.
-After updating the resource, reload the dashboard/app frontend.
+YAML-managed resource lists are left intact; the card is loaded through HA's
+frontend module API instead. No manual resource setup is needed.
 
 See [recordings documentation](docs/RECORDINGS.md) for playback behaviour,
 permissions and compatibility. Camera playback and Chrome have been exercised;
