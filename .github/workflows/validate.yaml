@@ -17,3 +17,7 @@ jobs:
         uses: "hacs/action@main"
         with:
           category: "integration"
+          # This personal fork is installed as a custom repository, not submitted
+          # to the HACS default catalogue. Keep integration checks enabled.
+          ignore: "topics issues"
+          comment: false
