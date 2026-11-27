@@ -1,11 +1,17 @@
 name: Package integration release
 
 on:
+  push:
+    tags: ["v*"]
   release:
     types: [published]
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   package:
@@ -13,12 +19,52 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.event.release.tag_name || github.ref_name }}
+      - name: Validate release version
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          version = json.loads(Path("custom_components/vigicam/manifest.json").read_text())["version"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?", version):
+              raise SystemExit("Unsupported release version")
+          if os.environ["RELEASE_TAG"] != f"v{version}":
+              raise SystemExit("Release tag must match manifest version")
+          notes = Path(f"docs/releases/{version}.md")
+          if not notes.is_file():
+              raise SystemExit(f"Missing release notes: {notes}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"notes={notes.as_posix()}\n")
+              output.write(f"prerelease={str(bool(re.search(r'[a-z]', version))).lower()}\n")
+          PY
+      - uses: home-assistant/actions/hassfest@master
+      - name: Validate HACS metadata
+        uses: hacs/action@main
+        with:
+          category: integration
+          ignore: "topics issues"
+          comment: false
       - name: Package only the integration
         working-directory: custom_components/vigicam
         run: zip -r ../../vigicam.zip . -x '*/__pycache__/*' '*.pyc'
-      - name: Attach HACS archive
+      - name: Publish release and HACS archive
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" vigicam.zip --clobber
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          NOTES_FILE: ${{ steps.version.outputs.notes }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" vigicam.zip --clobber
+          else
+            flags=()
+            if [ "$PRERELEASE" = "true" ]; then
+              flags+=(--prerelease --latest=false)
+            fi
+            gh release create "$RELEASE_TAG" vigicam.zip --verify-tag \
+              --title "$RELEASE_TAG" --notes-file "$NOTES_FILE" "${flags[@]}"
+          fi
