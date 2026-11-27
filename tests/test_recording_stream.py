@@ -33,6 +33,16 @@ def test_no_timestamp_is_bounded_and_rejected(component):
         mod.TimestampGuard(100, 110).feed(packet() * 6000)
 
 
+def test_fast_seek_accepts_bounded_preroll_inside_the_selected_recording(component):
+    mod = component('recording_stream')
+    guard = mod.TimestampGuard(109, 130, earliest_start=104, speed=4)
+    guard.feed(packet(106))
+    assert guard.actual_start == 106
+    for stamp in (103, 111):
+        with pytest.raises(mod.RecordingError, match='recording_time_mismatch'):
+            mod.TimestampGuard(109, 130, earliest_start=104, speed=4).feed(packet(stamp))
+
+
 @pytest.mark.parametrize("stamp", [0, 539910, 2**33 - 90])
 def test_fast_missing_pts_repair_preserves_video_payload(component, stamp):
     mod = component("recording_stream")
@@ -60,7 +70,10 @@ def test_seek_preroll_stays_inside_validated_segment(component):
     guard = mod.TimestampGuard(105, 110, earliest_start=100)
     assert guard.feed(packet(104)) == packet(104)
     assert guard.actual_start == 104
-    for target, earliest, returned in [(105, 100, 102), (105, 105, 104), (105, 100, 900)]:
+    sparse = mod.TimestampGuard(114, 130, earliest_start=109)
+    sparse.feed(packet(111))  # Camera returned a keyframe three seconds before resume.
+    assert sparse.actual_start == 111
+    for target, earliest, returned in [(105, 100, 99), (109, 100, 103), (105, 105, 104), (105, 100, 900)]:
         with pytest.raises(mod.RecordingError, match="time_mismatch"):
             mod.TimestampGuard(target, 110, earliest_start=earliest).feed(packet(returned))
 

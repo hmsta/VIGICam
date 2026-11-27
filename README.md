@@ -1,7 +1,7 @@
 # VIGICam — TP-Link VIGI & InSight Cameras for Home Assistant
 
 [![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/default)
-[![Release](https://img.shields.io/github/v/release/steveAbratt/VIGICam?display_name=tag)](https://github.com/steveAbratt/VIGICam/releases)
+[![Release](https://img.shields.io/github/v/release/hmsta/VIGICam?display_name=tag)](https://github.com/hmsta/VIGICam/releases)
 [![License](https://img.shields.io/github/license/steveAbratt/VIGICam)](LICENSE)
 
 Full local control of TP-Link VIGI and InSight cameras — real-time smart detection, PTZ,
@@ -114,25 +114,62 @@ feature set competes with cameras three times the price.
 
 ---
 
-## Installation via HACS
+## Installation from this fork
 
-VIGICam is in the **HACS default store**, so there is no custom repository to add.
+This is the **hmsta/VIGICam fork**. It includes the recordings viewer with event
+thumbnails, Person/Vehicle filters, synchronized camera comparison, downloads
+and Wi-Fi diagnostics. The upstream HACS default-store entry installs
+`steveAbratt/VIGICam`, not this fork.
 
-[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=steveAbratt&repository=VIGICam&category=integration)
+### HACS (recommended for updates)
 
-1. Open **HACS** in Home Assistant
-2. Search for **VIGI** and open **VIGI & InSight Cameras**
-3. Click **Download**
-4. Restart Home Assistant
+1. Add `https://github.com/hmsta/VIGICam` under **HACS → Custom repositories**,
+   choosing **Integration**.
+2. Open this fork's repository in HACS and select a published release. Enable
+   beta/pre-release versions when installing a beta.
+3. Download the release and restart Home Assistant.
 
-> **Beta releases:** new features land in a beta first. To opt in, go to
-> HACS → **VIGI & InSight Cameras** → **⋮** → **Enable Beta Versions**, then update as
-> normal. Betas are marked as pre-releases and are skipped unless you opt in.
+HACS installs the published `vigicam.zip` asset. A release can be tagged from
+a development branch; merging that branch into `main` is not required.
+A pushed feature branch alone is not a published HACS version.
 
-## Manual Installation
+If HACS currently manages the upstream repository, switch its tracking to this
+fork before updating. Both repositories install the same `vigicam` domain and
+directory; they must not independently manage that directory. Keep the existing
+camera entries in **Settings → Devices & Services**.
 
-Copy `custom_components/vigicam/` into your HA `config/custom_components/` directory
-and restart.
+### Manual ZIP installation
+
+Back up `config/custom_components/vigicam`, then extract the release's
+`vigicam.zip` **into that directory** and restart Home Assistant. The ZIP contains
+`manifest.json`, Python files and `frontend/` at its root; it is not a repository
+source archive. Do not leave the ZIP unopened in `custom_components`.
+
+### Recordings dashboard
+
+Enable **Recordings viewer (experimental, SD playback)** in each camera's
+Configure dialog. Add this dashboard resource as a **JavaScript module**:
+
+```text
+/vigicam-recordings/vigicam-recordings.js?v=0.8.0b1
+```
+
+Then add a card:
+
+```yaml
+type: custom:vigicam-recordings-card
+title: Resort recordings
+view_id: resort
+```
+
+Opening the card shows today's events for the last main camera without autoplay.
+Click an event to play it; use **Add cameras** for synchronized comparison.
+The existing live-camera cards and entities are unchanged.
+After updating the resource, reload the dashboard/app frontend.
+
+See [recordings documentation](docs/RECORDINGS.md) for playback behaviour,
+permissions and compatibility. Camera playback and Chrome have been exercised;
+actual HA setup and native mobile-app decoding still need deployment validation.
 
 ---
 

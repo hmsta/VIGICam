@@ -59,7 +59,7 @@ def test_permissions_follow_camera_entity(http_module):
 
 
 @pytest.mark.asyncio
-async def test_registry_keeps_uncertain_release_and_client_id_across_reload(http_module):
+async def test_registry_keeps_client_id_but_not_uncertain_release_across_reload(http_module):
     hass = make_hass()
     registry = http_module.RecordingRegistry(hass)
     entry = SimpleNamespace(entry_id="one", options={"enable_recordings": True})
@@ -75,8 +75,8 @@ async def test_registry_keeps_uncertain_release_and_client_id_across_reload(http
     new_api = SimpleNamespace(_ip="unused.invalid", _client_id=None, sd_lock=asyncio.Lock())
     await registry.attach(entry, new_api, info)
     assert new_api._client_id == 18
-    assert new_api.sd_lock.locked()  # Even event-image access stays gated.
-    assert registry.managers["one"].state == "release_unconfirmed"
+    assert not new_api.sd_lock.locked()
+    assert registry.managers["one"].state == "idle"
     assert "one" not in registry.enabled
     duplicate = SimpleNamespace(entry_id="duplicate", options={"enable_recordings": True})
     with pytest.raises(http_module.RecordingError, match="duplicate_physical_camera"):
@@ -116,7 +116,7 @@ async def test_camera_identity_reserved_until_detach_finishes(http_module):
     async def close():
         entered.set()
         await finish.wait()
-        manager.state = "release_unconfirmed"
+        raise TimeoutError("cleanup interrupted")
     manager.close = close
     task = asyncio.create_task(registry.detach("old"))
     await entered.wait()
@@ -126,8 +126,11 @@ async def test_camera_identity_reserved_until_detach_finishes(http_module):
             await registry.attach(replacement, api, info)
     finally:
         finish.set()
-        await task
-    assert "aabbccddeeff" in registry.blocked
+        with pytest.raises(TimeoutError):
+            await task
+    await registry.attach(replacement, api, info)
+    assert registry.managers["new"].state == "idle"
+    await registry.detach("new")
 
 
 class Request(dict):
@@ -232,12 +235,13 @@ async def test_download_http_success_or_truncated_transfer(http_module, complete
             async with session.get(base + "/download", headers=headers) as response:
                 assert response.headers["Content-Disposition"] == 'attachment; filename="vigi-100-110.ts"'
                 assert response.headers["Cache-Control"] == "no-store"
-                if complete and confirmed:
+                if complete:
                     assert await response.read() == b"recorded TS bytes"
                 else:
                     with pytest.raises(ClientPayloadError):
                         await response.read()
-            assert manager.state == ("idle" if confirmed else "release_unconfirmed")
+            assert manager.state == "idle"
+            assert not manager.api.sd_lock.locked()
     finally:
         await manager.close()
         await runner.cleanup()
@@ -278,3 +282,31 @@ async def test_explicit_stop_finishes_http_body_cleanly(http_module):
     finally:
         await manager.close()
         await runner.cleanup()
+
+@pytest.mark.asyncio
+async def test_thumbnail_requires_camera_permission_and_catalogue_event(http_module):
+    from multidict import MultiDict
+    hass = make_hass()
+    segment = {"start":100,"end":120,"event":26}
+    manager = SimpleNamespace(catalog=SimpleNamespace(get=AsyncMock(return_value={
+        "date":"2026-11-27","start":90,"end":200,"segments":[segment]})))
+    service = SimpleNamespace(get=AsyncMock(return_value=b"jpeg"))
+    registry = SimpleNamespace(managers={"a":manager},enabled={"a"},thumbnails=service)
+    view = http_module.RecordingThumbnailView(hass,registry)
+    request = Request(SimpleNamespace(id="u",is_admin=False,permissions=SimpleNamespace(check_entity=lambda *_:False)),{})
+    request.query = MultiDict({"date":"2026-11-27","event":http_module.event_id(segment)})
+    with pytest.raises(web.HTTPForbidden):
+        await view.get(request,"a")
+    service.get.assert_not_awaited()
+    request["hass_user"]=SimpleNamespace(id="u",is_admin=True)
+    request.query["event"]="0"*24
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(request,"a")
+    service.get.assert_not_awaited()
+    request.query["event"]=http_module.event_id(segment)
+    result=await view.get(request,"a")
+    assert result.body==b"jpeg" and result.content_type=="image/jpeg"
+    assert result.headers["Cache-Control"]=="no-store"
+    service.get.assert_awaited_once()
+    request.query["event"]="../anything"
+    assert (await view.get(request,"a")).status==400

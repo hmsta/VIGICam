@@ -184,13 +184,18 @@ async def test_sd_recovery_requires_lock_and_never_enters_during_playback(compon
     manager = component("recording_manager").RecordingManager(camera,
         stream_factory=lambda *_: SimpleNamespace(stop=AsyncMock(return_value=False), guard=SimpleNamespace(actual_start=None)))
     lease = await manager.reserve("u", "viewer", 100, 110)
-    for state in ("reserved", "release_unconfirmed"):
-        assert manager.state == state
-        with pytest.raises(component("recording_catalog").RecordingError, match="playback_busy"):
-            await manager.catalog.get(date(2026,11,1), "Asia/Bangkok")
-        assert await camera.get_event_images() == []
-        await manager.stop("u", "viewer", lease)
+    with pytest.raises(component("recording_catalog").RecordingError, match="playback_busy"):
+        await manager.catalog.get(date(2026,11,1), "Asia/Bangkok")
+    assert await camera.get_event_images() == []
     camera.do.assert_not_awaited()
+    await manager.stop("u", "viewer", lease)
+    camera.get = AsyncMock(return_value={"basic": {"zone_id": "Asia/Bangkok"}})
+    camera.do.return_value = {"playback": {"search_video_results": []}}
+    result = await manager.catalog.get(date(2026,11,1), "Asia/Bangkok")
+    assert result["segments"] == []
+    assert camera._client_id == 5
+    camera.do.assert_awaited_once()
+    await manager.close()
 
 
 @pytest.mark.asyncio

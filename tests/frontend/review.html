@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VIGICam · offline viewer preview</title>
+<style>
+  :root{color-scheme:dark;--primary-text-color:#e5ece8;--secondary-text-color:#a1b3ab;--divider-color:#ffffff20;--secondary-background-color:#25332e;--ha-card-background:#19251f}
+  body{background:#101813;margin:0;padding:28px;font-family:system-ui;color:#e5ece8}main{max-width:1280px;margin:auto}.preview{font-size:12px;color:#a1b3ab;margin:0 0 16px;letter-spacing:.3px}ha-card{border:1px solid #ffffff18;border-radius:14px;box-shadow:0 20px 60px #0003}
+  @media(max-width:600px){body{padding:10px}.preview{font-size:10px}}
+</style></head><body><main><p class="preview">OFFLINE DESIGN PREVIEW · SYNTHETIC METADATA · NO CAMERA CONNECTIONS</p><p id="load-status" role="status">Loading the recordings viewer…</p><vigicam-recordings-card></vigicam-recordings-card></main>
+<script>
+async function bootPreview() {
+  const status = document.getElementById("load-status");
+  if (location.protocol === "file:") {
+    status.textContent = "This preview needs a local web server. From the repository folder, run: node tests/frontend/serve.cjs. Then open ";
+    const link = document.createElement("a");
+    link.href = "http://127.0.0.1:8765/"; link.textContent = link.href; link.style.color = "#80cfc2";
+    status.append(link);
+    return;
+  }
+  try {
+  await import("/vigicam-recordings.js");
+  status.hidden = true;
+  const cameras = ["Reception", "Main entrance", "Pool terrace", "Garden walkway", "Car park", "Beach gate", "East villas", "West villas", "Restaurant", "Service entrance", "Lobby", "North path"].map((name, n) => ({id:`camera-${n}`, name, enabled:true, online:true}));
+  window.calls = [];
+  const dayStart = (day) => Date.parse(`${day}T00:00:00+07:00`) / 1000;
+  const model = new Map();
+  window.fakeHass = {
+    user: {id:"offline-demo"}, auth:{expired:false,accessToken:"synthetic-token"},
+    async callApi(method, path, body) {
+      window.calls.push({method,path,body});
+      if (method === "GET" && path === "vigicam/recordings") return {cameras,timezone:"Asia/Bangkok"};
+      const id = path.split("/")[2]?.split("?")[0];
+      if (method === "GET") {
+        const day = new URL(`http://offline/${path}`).searchParams.get("date"), start = dayStart(day), index = Number(id.split("-")[1]);
+        const segments = Array.from({length:17}, (_, n) => ({start:start+9*3600+n*170+index*13,end:start+9*3600+n*170+index*13+90+(n%3)*25,event:26+(n%2)}));
+        return {date:day,timezone:"Asia/Bangkok",start,end:start+86400,segments,stale:false};
+      }
+      if (body.action === "start") {
+        if (!query.has("fakeplayer")) throw {body:{error:"Layout preview only — no video recordings are connected"}};
+        model.set(id,body.start); return {lease:`synthetic-${id}`,end:body.start+60,state:"reserved"};
+      }
+      if (body.action === "stop") return {state:"idle",reason:null};
+      return {state:"playing",reason:null,actual_start:model.get(id)};
+    }
+  };
+  const query = new URLSearchParams(location.search);
+  const card = document.querySelector("vigicam-recordings-card");
+  card.setConfig({title:"Resort recordings", view_id:"offline-preview", ...(query.has("empty") ? {} : {cameras:["camera-0","camera-1","camera-2"]})});
+  card.thumbnailProvider=async(event,signal)=>{
+    signal.throwIfAborted();
+    const canvas=document.createElement("canvas");canvas.width=480;canvas.height=270;
+    const c=canvas.getContext("2d");c.fillStyle=["#4b645b","#4f596f","#6a5849"][Number(event.camera.split("-")[1])%3];c.fillRect(0,0,480,270);
+    c.fillStyle="#bdc7bd";c.beginPath();c.moveTo(140,270);c.lineTo(215,85);c.lineTo(265,85);c.lineTo(410,270);c.fill();
+    c.fillStyle="#233d30";for(let i=0;i<5;i++){c.fillRect(i*95,40,48,80);c.beginPath();c.arc(i*95+25,45,45,0,7);c.fill();}
+    c.fillStyle="#faf4df";c.font="bold 24px system-ui";c.fillText("SYNTHETIC PREVIEW",20,32);c.font="18px system-ui";c.fillText(event.event===26?"Person event":"Vehicle event",20,245);
+    return await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg"));
+  };
+  card.hass = window.fakeHass;
+  window.card = card;
+  // Optional fake decoder only for interaction tests; never represents video verification.
+  if (query.has("fakeplayer")) window.mpegts = {
+    getFeatureList:()=>({mseLivePlayback:true}),Events:{ERROR:"error"},
+    createPlayer:()=>({on(){},attachMediaElement(){},load(){},play:()=>Promise.resolve(),unload(){},detachMediaElement(){},destroy(){}})
+  };
+  } catch (error) {
+    status.hidden = false;
+    status.textContent = `The preview could not load: ${error.message}. Start it with node tests/frontend/serve.cjs and open http://127.0.0.1:8765/.`;
+  }
+}
+bootPreview();
+</script></body></html>

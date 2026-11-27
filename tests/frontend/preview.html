@@ -17,7 +17,7 @@ async function bootPreview() {
     return;
   }
   try {
-  await import("/vigicam-recordings.js");
+  await import("/legacy-card.js");
   status.hidden = true;
   const cameras = ["Reception", "Main entrance", "Pool terrace", "Garden walkway", "Car park", "Beach gate", "East villas", "West villas", "Restaurant", "Service entrance", "Lobby", "North path"].map((name, n) => ({id:`camera-${n}`, name, enabled:true, online:true}));
   window.calls = [];

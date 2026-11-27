@@ -52,16 +52,17 @@ const {createPreviewServer}=require('./serve.cjs');
       });
       assert.deepEqual(result,{before:1,after:1,playing:false,speed:2});
     }],
-    ['unconfirmed speed-change release prevents a replacement start',async page=>{
+    ['unconfirmed camera stop does not block a speed change',async page=>{
       const result=await page.evaluate(async()=>{
         await card.play();await settle();
         const original=card._hass.callApi;
-        card._hass.callApi=async(m,p,b)=>b?.action==='stop'?{state:'release_unconfirmed',reason:'release_unconfirmed'}:original(m,p,b);
+        card._hass.callApi=async(m,p,b)=>b?.action==='stop'?{state:'idle',reason:null,release_confirmed:false}:original(m,p,b);
         await card.setPlaybackSpeed(4);await settle();
-        return {starts:starts().length,failed:card.failedCameras.has('camera-0')};
+        return {starts:starts().length,failed:card.failedCameras.has('camera-0'),speed:card.players.get('camera-0')?.speed};
       });
-      assert.equal(result.starts,2); // Only the other selected camera may continue.
-      assert(result.failed);
+      assert.equal(result.starts,2);
+      assert.equal(result.speed,4);
+      assert.equal(result.failed,false);
     }],
     ['ten-second events are substantial blocks on desktop and phone',async page=>{
       await page.evaluate(async()=>{card.windowHours=0;await card.seek(base+100);});
@@ -120,14 +121,14 @@ const {createPreviewServer}=require('./serve.cjs');
       });
       assert.equal(result.playing,false);assert.equal(result.starts.length,1);
     }],
-    ['uncertain stop prevents automatic continuation for that camera',async page=>{
+    ['uncertain camera stop allows the next event request',async page=>{
       const result=await page.evaluate(async()=>{
         await card.select(['camera-0']);await card.seek(base+102);await card.play();await settle();
         const original=card._hass.callApi;
-        card._hass.callApi=async(m,p,b)=>b?.action==='stop'?{state:'release_unconfirmed',reason:'release_unconfirmed'}:original(m,p,b);
+        card._hass.callApi=async(m,p,b)=>b?.action==='stop'?{state:'idle',reason:null,release_confirmed:false}:original(m,p,b);
         card.finishCamera('camera-0');await settle();return {starts:starts(),playing:card.playing,label:card.tiles.get('camera-0').status.textContent};
       });
-      assert.equal(result.starts.length,1);assert.equal(result.playing,false);assert.match(result.label,/blocked/);
+      assert.equal(result.starts.length,2);assert.equal(result.playing,true);assert.doesNotMatch(result.label,/blocked/);
     }],
     ['turning skip gaps off preserves an exact empty timestamp',async page=>{
       await page.getByLabel('Skip gaps',{exact:true}).uncheck();

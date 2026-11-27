@@ -10,14 +10,14 @@
     "http",
     "stream"
   ],
-  "documentation": "https://github.com/steveAbratt/VIGICam",
+  "documentation": "https://github.com/hmsta/VIGICam",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/steveAbratt/VIGICam/issues",
+  "issue_tracker": "https://github.com/hmsta/VIGICam/issues",
   "loggers": [
     "custom_components.vigicam"
   ],
   "requirements": [
     "defusedxml>=0.7.1"
   ],
-  "version": "0.7.4"
+  "version": "0.8.0b1"
 }

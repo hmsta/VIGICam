@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from .api import VIGIAuthError, VIGIError
 from .const import DOMAIN
 from .recording_catalog import RecordingError, error_reason
 from .recording_manager import RecordingManager
+from .recording_thumbnail import ThumbnailService, event_id, event_metadata
 
 DATA_KEY = f"{DOMAIN}_recordings"
 OPTION = "enable_recordings"
@@ -63,7 +65,7 @@ class RecordingViews(HomeAssistantView):
             day = date.fromisoformat(request.query["date"])
             catalogue = await manager.catalog.get(day, self.hass.config.time_zone,
                                                   refresh=request.query.get("refresh") == "1")
-            return self.json(catalogue, headers=NO_CACHE)
+            return self.json({**catalogue, "segments": [event_metadata(s) for s in catalogue["segments"]]}, headers=NO_CACHE)
         except (KeyError, ValueError):
             return self.json({"error": "invalid_date"}, 400, headers=NO_CACHE)
         except (VIGIError, VIGIAuthError, TimeoutError) as exc:
@@ -71,7 +73,7 @@ class RecordingViews(HomeAssistantView):
 
     def _error(self, exc):
         reason = error_reason(exc)
-        return self.json({"error": reason}, 409 if "busy" in reason or reason == "release_unconfirmed" else 503,
+        return self.json({"error": reason}, 409 if "busy" in reason else 503,
                          headers=NO_CACHE)
 
     async def post(self, request, entry_id=None):
@@ -93,23 +95,25 @@ class RecordingViews(HomeAssistantView):
                 if action == "download" and speed != 1:
                     raise ValueError
                 day = date.fromisoformat(body["date"])
-                catalogue = await manager.catalog.get(day, self.hass.config.time_zone)
-                matches = [s for s in catalogue["segments"] if s["start"] <= start < s["end"]]
-                if not matches or not catalogue["start"] <= start < catalogue["end"]:
-                    raise RecordingError("no_recording")
-                if action == "download":
-                    # Export exactly one indexed segment, including its beginning,
-                    # even when the playhead is in the middle. Never trust a client end.
-                    segment = min(matches, key=lambda s: (s["start"], s["end"]))
-                    start = max(segment["start"], catalogue["start"])
-                    end = min(segment["end"], catalogue["end"])
-                    lease = await manager.reserve(user, viewer, start, end, earliest_start=start, download=True)
-                    return self.json({"lease": lease, "start": start, "end": end,
-                                      "filename": f"vigi-{start}-{end}.ts"}, headers=NO_CACHE)
-                end = min(max(s["end"] for s in matches), catalogue["end"])
-                earliest_start = max(start - 2, min(s["start"] for s in matches))
-                lease = await manager.reserve(user, viewer, start, end, earliest_start=earliest_start, speed=speed)
-                return self.json({"lease": lease, "end": end, "speed": speed, "state": "reserved"}, headers=NO_CACHE)
+                thumbnails = getattr(self.registry, "thumbnails", None)
+                async with thumbnails.playback_priority(entry_id) if thumbnails else nullcontext():
+                    catalogue = await manager.catalog.get(day, self.hass.config.time_zone)
+                    matches = [s for s in catalogue["segments"] if s["start"] <= start < s["end"]]
+                    if not matches or not catalogue["start"] <= start < catalogue["end"]:
+                        raise RecordingError("no_recording")
+                    if action == "download":
+                        # Export exactly one indexed segment, including its beginning,
+                        # even when the playhead is in the middle. Never trust a client end.
+                        segment = min(matches, key=lambda s: (s["start"], s["end"]))
+                        start = max(segment["start"], catalogue["start"])
+                        end = min(segment["end"], catalogue["end"])
+                        lease = await manager.reserve(user, viewer, start, end, earliest_start=start, download=True)
+                        return self.json({"lease": lease, "start": start, "end": end,
+                                          "filename": f"vigi-{start}-{end}.ts"}, headers=NO_CACHE)
+                    end = min(max(s["end"] for s in matches), catalogue["end"])
+                    earliest_start = max(start - max(5, 2 * speed), min(s["start"] for s in matches))
+                    lease = await manager.reserve(user, viewer, start, end, earliest_start=earliest_start, speed=speed)
+                    return self.json({"lease": lease, "end": end, "speed": speed, "state": "reserved"}, headers=NO_CACHE)
             lease = body["lease"]
             if not isinstance(lease, str) or len(lease) > 100:
                 raise ValueError
@@ -177,7 +181,7 @@ class RecordingStreamView(RecordingViews):
                     request.transport.close()
                 raise
             if (response.prepared and manager.lease == lease
-                    and manager.state in ("stopping", "idle", "release_unconfirmed")):
+                    and manager.state in ("stopping", "idle")):
                 # The manager interrupts the HTTP writer on explicit stop.
                 # Complete chunked framing so a normal stop isn't a broken
                 # transfer/early-EOF error in the browser's decoder.
@@ -201,19 +205,49 @@ class RecordingDownloadView(RecordingStreamView):
     download = True
 
 
+class RecordingThumbnailView(RecordingViews):
+    url = "/api/vigicam/recordings/{entry_id}/thumbnail"
+    name = "api:vigicam:recordings:thumbnail"
+    extra_urls = []
+    post = None
+
+    async def get(self, request, entry_id):
+        manager = self._manager(request, entry_id)
+        try:
+            day = date.fromisoformat(request.query["date"])
+            identifier = request.query["event"]
+            if len(identifier) != 24 or any(c not in "0123456789abcdef" for c in identifier):
+                raise ValueError
+            catalogue = await manager.catalog.get(day, self.hass.config.time_zone)
+            segment = next((s for s in catalogue["segments"] if event_id(s) == identifier), None)
+            if not segment:
+                raise web.HTTPNotFound()
+            image = await self.registry.thumbnails.get(entry_id, manager, catalogue, segment)
+            return web.Response(body=image, content_type="image/jpeg", headers=NO_CACHE)
+        except (KeyError, TypeError, ValueError):
+            return self.json({"error": "invalid_request"}, 400, headers=NO_CACHE)
+        except asyncio.CancelledError:
+            return self.json({"error": "thumbnail_busy"}, 409, headers=NO_CACHE)
+        except (VIGIError, VIGIAuthError, TimeoutError, OSError) as exc:
+            return self._error(exc)
+
+
 class RecordingRegistry:
     def __init__(self, hass):
         self.hass = hass
         self.managers: dict[str, RecordingManager] = {}
         self.enabled: set[str] = set()
         self.identities: dict[str, str] = {}
-        self.blocked: set[str] = set()
         self.client_ids: dict[str, int] = {}
         self.client_id_errors: dict[str, VIGIError] = {}
         self.lock = asyncio.Lock()
         self.registered = False
         self._detaching: dict[str, asyncio.Task] = {}
         self._closing = False
+        def ffmpeg_binary():
+            from homeassistant.components.ffmpeg import get_ffmpeg_manager
+            return get_ffmpeg_manager(hass).binary
+        self.thumbnails = ThumbnailService(ffmpeg_binary)
 
     async def attach(self, entry, api, info):
         async with self.lock:
@@ -226,6 +260,7 @@ class RecordingRegistry:
                 self.hass.http.register_view(RecordingViews(self.hass, self))
                 self.hass.http.register_view(RecordingStreamView(self.hass, self))
                 self.hass.http.register_view(RecordingDownloadView(self.hass, self))
+                self.hass.http.register_view(RecordingThumbnailView(self.hass, self))
                 self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._shutdown)
                 self.registered = True
             identity = str(info.get("mac") or api._ip).replace(":", "").replace("-", "").lower()
@@ -234,9 +269,6 @@ class RecordingRegistry:
             api._client_id = self.client_ids.get(identity, api._client_id)
             api._client_id_error = self.client_id_errors.get(identity, getattr(api, "_client_id_error", None))
             manager = RecordingManager(api)
-            if identity in self.blocked:
-                manager.state, manager.reason = "release_unconfirmed", "release_unconfirmed"
-                await api.sd_lock.acquire()
             self.managers[entry.entry_id] = manager
             self.identities[entry.entry_id] = identity
             if entry.options.get(OPTION, False):
@@ -257,14 +289,9 @@ class RecordingRegistry:
         if manager:
             identity = self.identities[entry_id]
             try:
+                await self.thumbnails.close_camera(entry_id)
                 await manager.close()
-            except BaseException:
-                # Unknown cleanup outcome must not be forgotten on a reload.
-                self.blocked.add(identity)
-                raise
             finally:
-                if manager.state != "idle":
-                    self.blocked.add(identity)
                 if manager.api._client_id is not None:
                     self.client_ids[identity] = manager.api._client_id
                 else:

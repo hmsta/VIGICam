@@ -13,12 +13,18 @@ unverified.
 
 ## What is implemented
 
-- One or more selected cameras, saved groups, grid/focus layout, and a common
-  date/time in HA's configured timezone. Names come from HA config entries.
-- Today on opening. Selection, groups and layout persist per HA user, browser
-  and `view_id`. One configured camera is selected automatically on first use;
-  multiple cameras open with a chooser unless card defaults are supplied.
-  An intentionally empty selection stays empty.
+- Single-camera event review is the default. Today opens for the last main
+  camera; saved comparison cameras are not restored. Camera selection, saved
+  groups and synchronized multi-camera comparison remain available.
+- The sidebar combines selected cameras' events chronologically, with genuine
+  recording thumbnails, start times, durations and detection labels. Clicking
+  an event starts playback at its timestamp. Person/Vehicle/Other and time-range
+  filters govern event navigation and continuation.
+- Playback controls sit beneath the videos. The draggable timeline remains
+  available, with a collapsible day overview. Mobile stacks the event list
+  beneath the player and collapses the detailed timeline initially.
+- Preferences are scoped by HA user, browser and `view_id`. One camera is
+  selected automatically; multiple cameras use a chooser unless configured.
 - Recording searches only for selected cameras. Opening the card does not start
   video. The visible page refreshes metadata every minute, with manual refresh.
   The browser limits catalogue requests to two at a time.
@@ -41,10 +47,10 @@ unverified.
   The adjacent speed selector offers native camera **1×, 2× and 4×** playback,
   saved across clips. The browser stays at 1× because the camera already scales
   video timestamps; recording time advances by the selected native multiplier.
-  Speed changes release the old session with an acknowledgement, then restart at
+  Speed changes complete bounded cleanup, then restart at
   the shared recording time with a fresh decoder and the same numeric client ID.
   Rapid changes coalesce through navigation cancellation; Pause cancels restart.
-  Failed release blocks that camera. Higher speeds show fewer frames.
+  Missing stop acknowledgements do not latch a block. Higher speeds show fewer frames.
   Physical Chrome checks on the lab camera played a 24-second clip in about
   13 seconds at 2× and 6 seconds at 4×, and verified return to normal playback.
   8× is deliberately unavailable: camera output decodes but browser timing is
@@ -56,15 +62,18 @@ unverified.
   continues through subsequent clips and jumps only gaps shared by all cameras;
   cameras with footage continue while others wait or join at the common time.
   A joining camera does not restart streams already playing. Pause cancels
-  queued continuation, and failed or unconfirmed release never automatically
-  retries that camera. There is no wrap to the day's beginning. Turning the
+  queued continuation. A missing stop acknowledgement does not prevent the next
+  event request; actual playback errors stop continuation for that camera. There is no wrap to the day's beginning. Turning the
   option off preserves exact empty-time selection and stops at a shared gap.
   Opening the card still never starts video; it positions on available footage
   (the latest event if there is no later footage). Exact frame synchronization
   is not implemented.
 - Per-tile digital zoom (1–8×), pan, wheel/pinch gestures and keyboard controls.
   Pause captures one decoded frame in browser memory and releases the camera;
-  it can still be zoomed. Resume requests the current common time again.
+  it can still be zoomed. Resume reconnects at the saved displayed position,
+  with a short buffering delay. No camera lease is intentionally retained while
+  paused. The experimental 60-second pause grace period was withdrawn after
+  a user-reported unconfirmed release during browser reload.
 - Camera SD → bounded HA memory relay → authenticated browser player. No clip
   files, video downloads to HA storage, background video cache, or server-side
   transcode. The initial player is muted and requests video-only decoding;
@@ -102,9 +111,10 @@ socket stalls and slow writers remain bounded. Natural completion releases the
 camera immediately, without retaining a browser playback buffer lease. A timestamp
 ending more than two seconds before the indexed end is rejected as incomplete
 (the tolerance accommodates the camera's coarse timestamp markers). An incomplete
-transfer or unconfirmed stop terminates HTTP framing rather than offering a
-successful partial download. Browser code aborts incomplete file writes and only
-offers the Save link after successful transfer and release.
+transfer terminates HTTP framing rather than offering a successful partial
+download. A missing stop acknowledgement does not invalidate a complete file.
+Browser code aborts incomplete file writes and only offers the Save link after
+successful transfer and bounded local cleanup.
 
 Synthetic Python/Chrome tests cover export bounds, authentication/ownership,
 normal-speed selection, byte preservation, cancellation, partial transfers,
@@ -145,21 +155,23 @@ disconnects, startup failures and integration unload trigger bounded cleanup.
 Cleanup is retained if its HTTP caller is cancelled. The WebSocket receiver
 remains available for the stop acknowledgement while media is discarded.
 When delivery finishes before the browser's buffer, the camera transport closes
-with an acknowledgement but the viewer lease remains held until playback ends,
+after bounded cleanup, while the viewer lease remains held until playback ends,
 Pause, expiry or unload. A second viewer cannot displace buffered playback.
 
-Only a matched successful stop acknowledgement, or proof that no start was
-sent, permits another start. Otherwise `release_unconfirmed` holds the SD gate
-closed, including across config-entry reloads and disabling the viewer option.
-The code never reboots the camera, guesses another session ID, stops another
-user's session, or sends firmware-reset commands.
+Stop acknowledgement is diagnostic, not an admission requirement. After bounded
+cleanup the local SD lock is released even if Wi-Fi drops the acknowledgement.
+The next request reuses the existing client ID and the camera decides whether
+its playback channel is available. An uncertain stop is logged and exposed as
+`release_confirmed: false`; it never creates a permanent local block or survives
+reload as an admission restriction. Recording searches can run again after cleanup.
+An active viewer still owns its lease, and local SD operations remain serialized
+to prevent overlapping requests and client-ID recovery races.
 
-**Remaining lifecycle limitation:** the guard and numeric client-ID cache are
-in memory. A full HA process restart loses them and does not prove the camera
-released its old session. Do not use HA restart as playback recovery. A durable
-uncertain-session journal and a verified manual recovery procedure remain work
-before unattended deployment. The earlier camera reboot incident has not been
-explained by this implementation.
+The code never allocates a new client ID to bypass a busy channel, guesses another
+session ID, stops another user's session, reboots the camera, or sends reset
+commands. Explicit invalid-client-ID responses retain their separate bounded
+recovery logic. The numeric client-ID cache remains in memory across config-entry
+reloads, but is not yet persisted across full HA process restarts.
 
 ## Time validation and media limits
 
@@ -171,7 +183,8 @@ One receiver routes control responses separately from the bounded media queue.
 Before relaying video, the adapter looks for the observed XFIT camera timestamp
 in TS PID 0x1FFF. Missing timestamps, a different clip, backwards timestamps,
 encrypted media or buffer overflow fail the playback. It stops at the indexed
-interval's end. Seeking accepts at most two seconds of previous-keyframe preroll,
+interval's end. Seeking accepts at most five recording seconds (eight at 4×) of previous-keyframe preroll
+(up to eight recording seconds at native 4x),
 never before the server-validated recording segment. This camera returned one
 second of preroll in the lab; the actual returned timestamp anchors playback.
 Other timestamp conventions or larger preroll remain rejected for investigation.
@@ -211,7 +224,7 @@ Nothing in this branch automatically deploys or installs the viewer.
 2. In the camera integration's Configure dialog, enable **Recordings viewer
    (experimental, SD playback)** for the test camera. It defaults to off.
 3. Add a dashboard JavaScript module resource:
-   `/vigicam-recordings/vigicam-recordings.js?v=1`.
+   `/vigicam-recordings/vigicam-recordings.js?v=0.8.0b1`.
 4. Add the card:
 
 ```yaml
@@ -286,3 +299,29 @@ API references used for the HA boundary:
 [authenticated views](https://github.com/home-assistant/core/blob/2026.7.4/homeassistant/helpers/http.py),
 [entity permissions](https://github.com/home-assistant/core/blob/2026.7.4/homeassistant/auth/permissions/const.py),
 [mpegts.js](https://github.com/xqq/mpegts.js/tree/v1.8.0).
+
+## Event thumbnails and frontend structure
+
+The public `vigicam-recordings.js` entry point registers the approved event-review
+layout under the existing `custom:vigicam-recordings-card` type. Shared player
+logic lives in `vigicam-player-base.js`. `vigicam-review.js` remains only a
+compatibility alias for early review-card configurations; there is one default
+card in the picker.
+
+Catalogue responses add stable event IDs and normalized detection labels without
+removing existing fields. The authenticated thumbnail endpoint resolves those
+IDs against the server catalogue and enforces camera permissions. Native preview
+requests use video-media metadata and camera-provided H.264 keyframes, decoded
+by HA's FFmpeg dependency to JPEG in memory. This does not require an SD picture
+partition or ordinary playback per thumbnail.
+
+Preview work is sequential per camera and limited to two cameras concurrently.
+Playback takes priority and cancels preview work. Images are cached in bounded
+memory (128 per camera, 32 MiB overall); no video clips are stored on HA.
+Missing previews do not hide events or prevent playback. Native Person/Vehicle
+download codes are mapped separately from recording labels.
+
+Physical checks verified thumbnails, resumed playback and a complete 15-second
+export decoded as 149 frames. Sparse keyframes up to five recorded seconds
+before the requested position (eight at 4x) are accepted only inside the
+server-validated recording and remain hidden until the requested display time.

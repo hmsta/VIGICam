@@ -31,8 +31,9 @@ async def test_download_releases_without_waiting_for_browser_buffer(component, c
     else:
         with pytest.raises(mod.RecordingError, match="incomplete_download"):
             await asyncio.create_task(read())
-    assert manager.state == ("idle" if confirmed else "release_unconfirmed")
-    assert manager.api.sd_lock.locked() is not confirmed
+    assert manager.state == "idle"
+    assert not manager.api.sd_lock.locked()
+    assert manager.release_confirmed is confirmed
     stream.stop.assert_awaited_once()
     await manager.stop("u", "a", lease)
     stream.stop.assert_awaited_once()
@@ -75,8 +76,9 @@ async def test_one_owner_and_one_attachment(component):
 
 
 @pytest.mark.asyncio
-async def test_finished_delivery_retains_viewer_lease_until_buffer_played(component):
-    mod, manager, stream = setup_manager(component)
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_finished_delivery_retains_viewer_lease_until_buffer_played(component, confirmed):
+    mod, manager, stream = setup_manager(component, confirmed=confirmed)
     async def chunks():
         yield b"buffered clip"
     stream.chunks = chunks
@@ -122,16 +124,32 @@ async def test_pause_while_finishing_delivery_stops_transport_once(component):
 
 
 @pytest.mark.asyncio
-async def test_unconfirmed_stop_blocks_new_attempts(component):
+@pytest.mark.parametrize("stop_error", [None, TimeoutError(), ConnectionError()])
+async def test_unconfirmed_stop_allows_new_attempts(component, stop_error):
     mod, manager, stream = setup_manager(component, confirmed=False)
+    stream.stop.side_effect = stop_error
+    manager.api._client_id = 18
     lease = await manager.reserve("u", "a", 100, 110)
-    await manager.stop("u", "a", lease)
-    assert manager.state == "release_unconfirmed"
-    assert manager.api.sd_lock.locked()
-    with pytest.raises(mod.RecordingError, match="release_unconfirmed"):
-        await manager.reserve("u", "b", 100, 110)
-    await manager.close()
+    result = await manager.stop("u", "a", lease)
+    assert result["state"] == "idle"
+    assert result["reason"] is None
+    assert result["release_confirmed"] is False
+    assert not manager.api.sd_lock.locked()
+    replacement = SimpleNamespace(start=AsyncMock(side_effect=mod.RecordingError("playback_busy")),
+        stop=AsyncMock(return_value=False), guard=SimpleNamespace(actual_start=None))
+    manager.stream_factory = lambda *_: replacement
+    new_lease = await manager.reserve("u", "b", 100, 110)
+    with pytest.raises(mod.RecordingError, match="not_playback_owner"):
+        await manager.stop("u", "a", lease)
+    # The camera, not an earlier local timeout, decides whether it is busy.
+    with pytest.raises(mod.RecordingError, match="playback_busy"):
+        await anext(manager.chunks("u", "b", new_lease))
+    assert manager.state == "idle"
+    assert not manager.api.sd_lock.locked()
+    assert manager.api._client_id == 18
     stream.stop.assert_awaited_once()
+    replacement.start.assert_awaited_once()
+    await manager.close()
 
 
 @pytest.mark.asyncio

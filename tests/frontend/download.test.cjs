@@ -6,6 +6,14 @@ const {createPreviewServer} = require('./serve.cjs');
   const server=createPreviewServer(); await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:{})});
   const tests=[
+    ['download uses an integer timestamp after a fractional pause',async page=>{
+      const result=await page.evaluate(async()=>{
+        card.epoch+=0.75; const expected=Math.floor(card.epoch);
+        await card.downloadRecording('camera-0');
+        return {expected,start:calls.find(c=>c.body?.action==='download').body.start};
+      });
+      assert.equal(result.start,result.expected);
+    }],
     ['normal-speed export pauses playback and offers the original response as a file',async page=>{
       await page.evaluate(async()=>{await card.setPlaybackSpeed(4);await card.play();await card.playSetup;});
       await page.getByRole('button',{name:'Download selected recording from Reception'}).click();
@@ -24,7 +32,7 @@ const {createPreviewServer} = require('./serve.cjs');
       await page.getByRole('link',{name:'Save file'}).click();
       assert.equal((await downloaded).suggestedFilename(),result.filename);
     }],
-    ['desktop writable closes only after release is confirmed',async page=>{
+    ['desktop writable closes after local cleanup completes',async page=>{
       await page.evaluate(()=>{
         window.writes=[];window.fileClosed=false;window.fileAborted=false;
         window.showSaveFilePicker=async()=>({createWritable:async()=>({write:async b=>writes.push(...b),close:async()=>{fileClosed=true;},abort:async()=>{fileAborted=true;}})});
@@ -63,11 +71,11 @@ const {createPreviewServer} = require('./serve.cjs');
       assert.equal(await page.evaluate(()=>calls.filter(c=>c.body?.action==='stop').length),1);
       await page.getByText('Connection lost',{exact:true}).waitFor();
     }],
-    ['unconfirmed release never saves the recording',async page=>{
-      await page.evaluate(()=>{const api=card._hass.callApi;card._hass.callApi=async(m,p,b)=>b?.action==='stop'?{state:'release_unconfirmed',reason:'release_unconfirmed'}:api(m,p,b);});
+    ['unconfirmed camera stop does not discard a complete recording',async page=>{
+      await page.evaluate(()=>{const api=card._hass.callApi;card._hass.callApi=async(m,p,b)=>b?.action==='stop'?{state:'idle',reason:null,release_confirmed:false}:api(m,p,b);});
       await page.evaluate(()=>card.downloadRecording('camera-0'));
-      assert.equal(await page.evaluate(()=>card.downloadUrl),null);
-      await page.getByText('Camera did not confirm release. Playback is blocked.',{exact:true}).waitFor();
+      assert.ok(await page.evaluate(()=>card.downloadUrl));
+      await page.getByText('Recording ready',{exact:true}).waitFor();
     }],
     ['memory fallback stops at 128 MiB and releases the session',async page=>{
       await page.evaluate(()=>{

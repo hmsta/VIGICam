@@ -9,6 +9,23 @@ const {createPreviewServer} = require("./serve.cjs");
   const url = `http://127.0.0.1:${server.address().port}`;
   const browser = await chromium.launch({headless:true, ...(process.env.PLAYWRIGHT_CHANNEL ? {channel:process.env.PLAYWRIGHT_CHANNEL} : {})});
   const tests = [
+    ["Pause releases immediately and resume requests the displayed position", async page => {
+      const result = await page.evaluate(async () => {
+        await card.play(); const item=card.players.get('camera-0'), start=card.epoch;
+        item.actual=start;
+        Object.defineProperty(item.tile.video,'currentTime',{configurable:true,value:7.75});
+        await card.pause();
+        const released=card.players.size===0 && item.player.destroyed;
+        const pausedAt=card.epoch;
+        await card.play();
+        const request=calls.filter(c=>c.body?.action==='start').at(-1).body;
+        const result={released,offset:pausedAt-start,requested:request.start-start,
+          target:card.players.get('camera-0').start-start,
+          retainedControls:calls.some(c=>['pause','resume'].includes(c.body?.action))};
+        await card.stop(); return result;
+      });
+      assert.deepEqual(result,{released:true,offset:7.75,requested:7,target:7.75,retainedControls:false});
+    }],
     ["malformed saved selections and groups recover safely", async page => {
       await page.evaluate(() => localStorage.setItem(card.storageKey, JSON.stringify({selected:"camera-0",groups:{broken:7}})));
       await page.reload();

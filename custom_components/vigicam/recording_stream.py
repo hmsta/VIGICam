@@ -108,7 +108,7 @@ class TimestampGuard:
     def __init__(self, start: int, end: int, *, earliest_start: int | None = None, speed: int = 1):
         self.speed = speed
         self.start, self.end = start, end
-        self.earliest_start = start if earliest_start is None else max(start - 2, earliest_start)
+        self.earliest_start = start if earliest_start is None else max(start - max(5, 2 * speed), earliest_start)
         self.actual_start: int | None = None
         self.observed_start: int | None = None
         self.last: int | None = None
@@ -133,7 +133,8 @@ class TimestampGuard:
                 if self.actual_start is None:
                     self.observed_start = stamp
                     # Seek may return a previous keyframe, but never precede
-                    # the server-validated recording segment or exceed 2s preroll.
+                    # the server-validated segment. Allow five recording seconds
+                    # for sparse keyframes, or eight seconds at native 4x.
                     if not self.earliest_start <= stamp < min(self.start + 2, self.end):
                         raise RecordingError("recording_time_mismatch")
                     self.actual_start = stamp

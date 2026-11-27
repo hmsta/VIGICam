@@ -47,12 +47,12 @@ while dragging an idle timeline and one replacement start when already playing.
 
 The gap suite checks synchronized continuation across disjoint recordings,
 waiting cameras joining without restarting other streams, cancellation during
-cleanup, uncertain-stop blocking, exact-time mode and no autoplay. It also
+cleanup, recovery after uncertain stops, exact-time mode and no autoplay. It also
 measures 10-second blocks on desktop/phone in adaptive detail view and checks
 the separate camera-colored overview and enlarged click targets. Playback-control
 checks cover placement below the videos, speed persistence across clips and
 reloads, camera speed propagation, accurate timeline multiplication, acknowledged
-release before changing speed, Pause cancellation, and uncertain-release blocking.
+release before changing speed, Pause cancellation, and recovery after uncertain release.
 The browser rate stays at 1×. Native decoding is checked separately with the
 opt-in physical-camera harness; mobile compatibility remains unverified.
 
@@ -171,3 +171,9 @@ actual sensor state and connection signals. Lifecycle tests cover the timeout
 budget, short leases, renewal during recovery, repeated failures, and cancellation.
 Camera event delivery remains a separate verification: an empty reply cannot
 establish that detection is enabled or that initial property states are supplied.
+
+The default event-review card is tested by `review.test.cjs`, including filters,
+realistic synthetic previews, mobile layout, empty/unavailable cameras, last-main
+camera persistence and bounded event lists. Older lifecycle/timeline fixtures
+explicitly load the shared player base via a test-only adapter. The local
+physical-camera harness and private notes remain excluded from Git.

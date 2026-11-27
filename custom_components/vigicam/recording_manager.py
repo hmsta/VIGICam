@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import logging
 import secrets
 from time import monotonic
 
 from .recording_catalog import RecordingCatalog, RecordingError, error_reason
 from .recording_stream import CameraRecordingStream, PLAYBACK_SPEEDS
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class RecordingManager:
@@ -27,9 +30,11 @@ class RecordingManager:
         self._transport_stop: asyncio.Task | None = None
         self._closed = False
         self.download = False
+        self.release_confirmed: bool | None = None
 
     def status(self) -> dict:
         return {"state": self.state, "reason": self.reason,
+                "release_confirmed": self.release_confirmed,
                 "actual_start": self.stream.guard.actual_start if self.stream else None}
 
     def _check_owner(self, user: str, viewer: str, lease: str) -> None:
@@ -45,8 +50,6 @@ class RecordingManager:
         # No awaits between admission checks and taking the SD lock.
         if self._closed or not getattr(self.api, "_identity_valid", True):
             raise RecordingError("camera_unavailable")
-        if self.state == "release_unconfirmed":
-            raise RecordingError("release_unconfirmed")
         if self.state != "idle" or self.api.sd_lock.locked():
             raise RecordingError("playback_busy")
         options = {"earliest_start": earliest_start} if earliest_start is not None else {}
@@ -59,6 +62,7 @@ class RecordingManager:
         self.lease = secrets.token_urlsafe(32)
         self.stream = stream
         self.download = download
+        self.release_confirmed = None
         self.deadline = monotonic() + 15  # Attach the media request promptly.
         self._cleanup = None
         self._transport_stop = None
@@ -122,12 +126,9 @@ class RecordingManager:
                     # displayed its buffer. Release the physical channel now,
                     # but keep this viewer's lease until Pause/end/expiry.
                     self.state = "draining"
-                    confirmed = await self._stop_transport_once()
+                    await self._stop_transport_once()
                     if self.lease == lease and self.state == "draining":
-                        if confirmed:
-                            self.state = "buffered"
-                        else:
-                            await self.release()
+                        self.state = "buffered"
                 else:
                     await self.release()
 
@@ -137,9 +138,13 @@ class RecordingManager:
             async def stop():
                 try:
                     async with asyncio.timeout(9):
-                        return await stream.stop()
+                        confirmed = await stream.stop()
                 except Exception:
-                    return False
+                    confirmed = False
+                self.release_confirmed = confirmed
+                if not confirmed:
+                    _LOGGER.warning("Camera playback stop was not confirmed; the camera will decide whether the next request can proceed")
+                return confirmed
             self._transport_stop = asyncio.create_task(stop())
         return await asyncio.shield(self._transport_stop)
 
@@ -165,19 +170,13 @@ class RecordingManager:
         if runner and runner is not asyncio.current_task():
             runner.cancel()
             # Do not await: its finally waits on this retained cleanup task.
-        confirmed = False
         try:
-            confirmed = await self._stop_transport_once()
-        except Exception:
-            pass
+            await self._stop_transport_once()
         finally:
-            if confirmed:
-                self.state = "idle"
-                self.api.sd_lock.release()
-            else:
-                # Keep the gate closed across config-entry reloads. Never rotate
-                # client IDs, retry starts, or reboot to hide uncertain release.
-                self.state, self.reason = "release_unconfirmed", "release_unconfirmed"
+            # This lock serializes our own work, not the camera's channel limit.
+            # A lost acknowledgement must not permanently disable SD access.
+            self.state = "idle"
+            self.api.sd_lock.release()
 
     async def close(self) -> None:
         self._closed = True
