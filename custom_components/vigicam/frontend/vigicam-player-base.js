@@ -70,6 +70,9 @@ export class VigiRecordingsBase extends HTMLElement {
   set hass(value) {
     const oldUser = this._hass?.user?.id;
     this._hass = value;
+    if (typeof value.themes?.darkMode === "boolean") {
+      this.style.colorScheme = value.themes.darkMode ? "dark" : "light";
+    }
     if (oldUser && oldUser !== value.user?.id) {
       this.clearDownload();
       this.stop(); this.ready = false; this.started = false;

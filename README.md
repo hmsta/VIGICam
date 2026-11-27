@@ -164,6 +164,29 @@ The existing live-camera cards and entities are unchanged.
 YAML-managed resource lists are left intact; the card is loaded through HA's
 frontend module API instead. No manual resource setup is needed.
 
+For a wide viewer alongside other cards, use a **Sections** view. Expand the
+viewer section to the view's column count and use the card's full-width layout.
+For example, this view gives the recordings card its own four-column section:
+
+```yaml
+title: CCTV Playback
+path: recordings
+type: sections
+max_columns: 4
+sections:
+  - type: grid
+    column_span: 4
+    cards:
+      - type: custom:vigicam-recordings-card
+        title: Recordings
+        view_id: resort
+        grid_options:
+          columns: full
+          rows: auto
+```
+
+The card fills its section and adapts to mobile widths. A Panel view is optional.
+
 See [recordings documentation](docs/RECORDINGS.md) for playback behaviour,
 permissions and compatibility. Camera playback and Chrome have been exercised;
 actual HA setup and native mobile-app decoding still need deployment validation.

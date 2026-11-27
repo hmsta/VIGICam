@@ -2,7 +2,7 @@
   "name": "vigicam-viewer-tests",
   "private": true,
   "scripts": {
-    "test": "node viewer.test.cjs && node lifecycle.test.cjs && node timeline.test.cjs && node gaps.test.cjs && node tail.test.cjs && node download.test.cjs && node review.test.cjs",
+    "test": "node viewer.test.cjs && node lifecycle.test.cjs && node timeline.test.cjs && node gaps.test.cjs && node tail.test.cjs && node download.test.cjs && node review.test.cjs && node theme.test.cjs",
     "preview": "node serve.cjs"
   },
   "devDependencies": {

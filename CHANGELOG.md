@@ -12,6 +12,12 @@ Versions follow [Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-27
+
+- Fix recordings-card contrast in Home Assistant light and dark themes.
+- Follow the active theme for controls and the date picker.
+- Support full-width card sizing in Sections views.
+
 ## [0.8.0] - 2026-11-27
 
 - Promote the event-focused SD recordings viewer to the fork's `main` branch.
