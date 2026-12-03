@@ -5,11 +5,8 @@ and Upload Capture enabled in event settings), downloads the most recent
 event image via WebSocket on each detection event. The image is a full-frame
 still saved by the camera at the exact moment of detection.
 
-On cameras without event image capture support (e.g. VIGI C540V, or cameras
-where the SD card has not been formatted with a capture partition), falls back
-to grabbing a still from the live RTSP stream when any detection event fires.
-The RTSP grab runs ~2 seconds after the notification arrives, so it may
-occasionally miss fast-moving subjects.
+Cameras without event image capture support do not fetch detection images.
+This entity never opens a live stream to generate snapshots.
 
 The grab runs in the background so it does not block the event dispatcher.
 Only one concurrent grab per camera is allowed.
@@ -19,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import urllib.parse
 from datetime import datetime, timezone
 
 from homeassistant.components.ffmpeg import get_ffmpeg_manager
@@ -36,7 +32,6 @@ from .const import (
     DEFAULT_FEATURE_DETECTION_EVENTS,
     DOMAIN,
 )
-from . import communicate_or_kill
 from .entity import VIGIEntity
 from .onvif_events import SIGNAL_VIGICAM_EVENT
 from .event_image import fetch_latest_event_image
@@ -44,7 +39,6 @@ from .event_image import fetch_latest_event_image
 _LOGGER = logging.getLogger(__name__)
 
 _POST_EVENT_DELAY_SF = 3.0    # seconds to wait for event image SD card write
-_POST_EVENT_DELAY_RTSP = 2.0  # seconds to wait for subject to enter RTSP frame
 
 
 # An ONVIF smart_event arrives ~0.5 s before OpenAPI reports the same event by name.
@@ -62,7 +56,7 @@ async def async_setup_entry(
 
 
 class VIGILastDetectionImage(VIGIEntity, ImageEntity):
-    """Last detection snapshot — event image from SD card if supported, RTSP fallback otherwise."""
+    """Last detection snapshot from camera-stored event images only."""
 
     _attr_name = "Last Detection"
     _attr_icon = "mdi:image-search"
@@ -112,10 +106,12 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
 
     def _can_grab(self) -> bool:
         api = self._entry_data["api"]
-        return not self._removed and not api.sd_lock.locked() and getattr(api, "_identity_valid", True)
+        return self._has_event_capture and not self._removed and not api.sd_lock.locked() and getattr(api, "_identity_valid", True)
 
     @callback
     def _handle_event(self, event: dict) -> None:
+        if not self._has_event_capture:
+            return
         if event.get("producer") == "openapi":
             self._last_openapi_event = time.monotonic()
         if not event.get("active"):
@@ -148,10 +144,7 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
         try:
             if not self._can_grab():
                 return
-            if self._has_event_capture:
-                await self._grab_event_image(event)
-            else:
-                await self._grab_rtsp_snapshot(event)
+            await self._grab_event_image(event)
         except Exception as exc:
             _LOGGER.debug("Detection image grab failed: %s", exc)
         finally:
@@ -195,57 +188,6 @@ class VIGILastDetectionImage(VIGIEntity, ImageEntity):
             _LOGGER.debug(
                 "No event image for %s — Upload Capture enabled in camera event settings?",
                 event_type,
-            )
-
-    async def _grab_rtsp_snapshot(self, event: dict) -> None:
-        event_type = event["type"]
-        area = event.get("area")
-        await asyncio.sleep(_POST_EVENT_DELAY_RTSP)
-        if not self._can_grab():
-            return
-        try:
-            ffmpeg_bin = get_ffmpeg_manager(self.hass).binary
-        except Exception:
-            ffmpeg_bin = "ffmpeg"
-        ip = self._entry_data["ip"]
-        user = urllib.parse.quote(self._entry_data["username"], safe="")
-        pw = urllib.parse.quote(self._entry_data["password"], safe="")
-        stream_url = f"rtsp://{user}:{pw}@{ip}:554/stream1"
-        proc = await asyncio.create_subprocess_exec(
-            ffmpeg_bin,
-            "-rtsp_transport", "tcp",
-            "-i", stream_url,
-            "-frames:v", "1",
-            "-f", "image2", "-vcodec", "mjpeg",
-            "pipe:1",
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await communicate_or_kill(proc, 15)
-        if stdout is None:
-            _LOGGER.debug("RTSP snapshot timed out after 15s; killed ffmpeg")
-            return
-        if stdout and proc.returncode == 0:
-            self._cached_image = stdout
-            self._image_last_updated = datetime.now(timezone.utc)
-            attrs: dict = {
-                "detection_type": event_type,
-                "source": "rtsp_snapshot",
-            }
-            if area:
-                attrs["detection_zone"] = area
-            self._attr_extra_state_attributes = attrs
-            self.async_write_ha_state()
-            _LOGGER.debug(
-                "RTSP snapshot captured for %s (%d bytes)", event_type, len(stdout)
-            )
-        else:
-            _LOGGER.debug(
-                "RTSP snapshot returned no data for %s — stream accessible?", event_type
-            )
-            _LOGGER.debug(
-                "RTSP snapshot URL was: rtsp://%s:***@%s:554/stream1", user, ip
             )
 
     async def async_image(self) -> bytes | None:

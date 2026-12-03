@@ -10,7 +10,7 @@ def image_events():
     clock = SimpleNamespace(monotonic=lambda: 10)
     ns = load_functions('image.py', {'_handle_event', '_smart_event_fallback'}, {
         'callback': lambda fn: fn, 'time': clock, 'asyncio': SimpleNamespace(sleep=AsyncMock()), '_OPENAPI_WAIT_S': 2})
-    instance = SimpleNamespace(_include_audio=False, _last_openapi_event=float('-inf'), _fallback_task=None,
+    instance = SimpleNamespace(_has_event_capture=True, _include_audio=False, _last_openapi_event=float('-inf'), _fallback_task=None,
                               _unsub_dispatcher=True, _start_grab=MagicMock(), hass=SimpleNamespace(async_create_task=asyncio.create_task))
     for name in ('_handle_event', '_smart_event_fallback'):
         setattr(instance, name, MethodType(ns[name], instance))

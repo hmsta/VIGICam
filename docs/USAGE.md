@@ -912,7 +912,7 @@ write a single automation that works across cameras with different hardware.
 |--------|----------|-----------|
 | **PTZ** | Camera supports pan/tilt/zoom via ONVIF | Fixed camera — no PTZ controls created |
 | **OpenAPI** | OpenAPI is enabled and reachable on port 20443 | OpenAPI disabled or not yet enabled on camera |
-| **Event Image Capture** | Camera saves a full-frame still to SD card at the moment of each detection event | SD card capture not configured; Last Detection will use RTSP fallback |
+| **Event Image Capture** | Camera saves a full-frame still to SD card at the moment of each detection event | SD card capture not configured; Last Detection cannot fetch event images |
 | **SD Card** | An SD card is detected in the camera | No SD card fitted or card not readable |
 | **ONVIF Events** | Active ONVIF pull-point subscription running | ONVIF subscription failed or not yet established |
 
@@ -996,7 +996,7 @@ automation:
 ### Last Detection
 
 Shows a snapshot from the most recent detection event. The entity appears on all cameras
-and updates automatically each time any detection fires — intrusion, line crossing,
+and, when camera-stored event images are available, updates after detections — intrusion, line crossing,
 motion, person detected, or smart detection. It uses the same real-time ONVIF
 subscription as the binary sensors, so it refreshes within seconds of a detection,
 not on the 30-second poll cycle.
@@ -1038,13 +1038,14 @@ automation:
 ```
 
 Point the Gallery Card at `/local/cameras/front_gate/` to browse the saved images on
-your dashboard. Images accumulate indefinitely — add a separate cleanup automation or
+your dashboard. This optional automation explicitly opens the camera stream and is
+separate from Last Detection. Images accumulate indefinitely — add a separate cleanup automation or
 cron job to remove files older than a few days if storage is a concern.
 
 #### How the image is captured
 
 The integration detects at startup whether your camera supports event image capture and
-uses the best available method:
+retrieves camera-stored images only:
 
 **Event capture (SD card image)** — used when the camera has an SD card formatted with
 a capture partition and Upload Capture enabled in the event settings. The camera saves a
@@ -1052,20 +1053,16 @@ full-frame still at the exact instant of detection; the integration downloads it
 after the event fires. Because the image is written by the camera at detection time, it
 reliably shows the subject that triggered the event.
 
-**RTSP snapshot (live stream grab)** — used as a fallback on cameras without event image
-capture configured (e.g. VIGI C540V, or any camera where the SD card lacks a capture
-partition). When a detection event fires, the integration grabs a frame from the live
-RTSP stream ~2 seconds after the notification arrives. Fast-moving subjects may have
-already left the frame.
-
-The `source` attribute on the entity tells you which method was used.
+If event image capture is unsupported, disabled, or temporarily fails, the entity
+keeps its last successfully fetched image (or has no image yet). It never opens
+a live RTSP stream as a fallback. Successful images have `source: event_capture`.
 
 **Attributes available on the entity:**
 
 | Attribute | Example | Description |
 |---|---|---|
 | `detection_type` | `motion`, `smart_event` | ONVIF event type that triggered the grab |
-| `source` | `event_capture`, `rtsp_snapshot` | Which capture method was used |
+| `source` | `event_capture` | Image retrieved from camera storage |
 | `detection_zone` | `Area1`, `Line2` | Detection zone name from the camera, when available |
 | `event_label` | `Person`, `Smart Detection` | AI classification label (event capture only) |
 | `file_id` | `00010000000260` | Internal SD card file ID (event capture only) |
@@ -1115,10 +1112,8 @@ Go to **Event → Smart Event** and turn on **Upload Capture** (labelled as
 that controls whether captured images are actually written to storage. Without this step
 the camera allocates space for images but never writes them.
 
-> If event image capture is not set up, the integration falls back to RTSP snapshot
-> automatically — the Last Detection entity will still populate with a frame grabbed from
-> the live stream. The `source` attribute on the entity tells you which method was used:
-> `event_capture` or `rtsp_snapshot`.
+> If event image capture is not set up, Last Detection has no new image to show.
+> There is no live-stream fallback.
 
 ---
 
