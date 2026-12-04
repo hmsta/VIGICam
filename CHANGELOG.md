@@ -12,6 +12,11 @@ Versions follow [Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-04
+
+- Stop opening the live RTSP stream for Last Detection snapshots. Use camera-stored event images only.
+- Keep the previous image when no new event image is available.
+
 ## [0.8.1] - 2026-11-27
 
 - Fix recordings-card contrast in Home Assistant light and dark themes.
