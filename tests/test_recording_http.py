@@ -163,6 +163,25 @@ async def test_start_bounds_come_from_catalogue_not_browser(http_module):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('action,earliest', [('start', 1796619689), ('download', 1796619694)])
+async def test_adjacent_events_allow_playback_leadin_without_merging_clips(http_module, action, earliest):
+    manager = SimpleNamespace(catalog=SimpleNamespace(get=AsyncMock(return_value={
+        'start': 1796576400, 'end': 1796662800,
+        'segments': [{'start': 1796619672, 'end': 1796619694, 'event': 26},
+                     {'start': 1796619694, 'end': 1796619712, 'event': 26},
+                     {'start': 1796619712, 'end': 1796619730, 'event': 26}],
+    })), reserve=AsyncMock(return_value='lease'))
+    view = http_module.RecordingViews(make_hass(), SimpleNamespace(managers={'a': manager}, enabled={'a'}))
+    body = {'action': action, 'viewer': 'browser-viewer-01', 'date': '2026-12-07', 'start': 1796619694}
+    response = await view.post(Request(SimpleNamespace(id='u', is_admin=True), body), 'a')
+    assert response.status == 200
+    assert json.loads(response.text)['end'] == 1796619712
+    options = {'speed': 1} if action == 'start' else {'download': True}
+    manager.reserve.assert_awaited_once_with('u', 'browser-viewer-01', 1796619694, 1796619712,
+                                           earliest_start=earliest, **options)
+
+
+@pytest.mark.asyncio
 async def test_native_speed_validation_and_propagation(http_module):
     manager = SimpleNamespace(catalog=SimpleNamespace(get=AsyncMock(return_value={
         "start":90,"end":200,"segments":[{"start":100,"end":180}]})),

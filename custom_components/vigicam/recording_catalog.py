@@ -37,6 +37,18 @@ class Segment:
     event: int
 
 
+def playback_earliest_start(segments: list[dict], start: int, speed: int = 1) -> int:
+    """Allow keyframe lead-in only through verified continuous recording coverage."""
+    lower = start - max(5, 2 * speed)
+    earliest = start
+    for segment in sorted(segments, key=lambda s: s["start"], reverse=True):
+        if segment["start"] <= earliest <= segment["end"]:
+            earliest = max(lower, segment["start"])
+            if earliest == lower:
+                break
+    return earliest
+
+
 def day_bounds(day: date, timezone: str) -> tuple[int, int]:
     zone = ZoneInfo(timezone)
     try:

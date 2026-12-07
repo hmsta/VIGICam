@@ -12,6 +12,11 @@ Versions follow [Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH.
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-07
+
+- Fix playback failures at adjacent event boundaries by allowing a bounded keyframe lead-in within continuous recorded footage.
+- Log requested and returned timestamps when playback validation fails.
+
 ## [0.8.2] - 2026-12-04
 
 - Stop opening the live RTSP stream for Last Detection snapshots. Use camera-stored event images only.

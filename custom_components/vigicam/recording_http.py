@@ -13,7 +13,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .api import VIGIAuthError, VIGIError
 from .const import DOMAIN
-from .recording_catalog import RecordingError, error_reason
+from .recording_catalog import RecordingError, error_reason, playback_earliest_start
 from .recording_manager import RecordingManager
 from .recording_frontend import async_register_static
 from .recording_thumbnail import ThumbnailService, event_id, event_metadata
@@ -111,7 +111,7 @@ class RecordingViews(HomeAssistantView):
                         return self.json({"lease": lease, "start": start, "end": end,
                                           "filename": f"vigi-{start}-{end}.ts"}, headers=NO_CACHE)
                     end = min(max(s["end"] for s in matches), catalogue["end"])
-                    earliest_start = max(start - max(5, 2 * speed), min(s["start"] for s in matches))
+                    earliest_start = max(catalogue["start"], playback_earliest_start(catalogue["segments"], start, speed))
                     lease = await manager.reserve(user, viewer, start, end, earliest_start=earliest_start, speed=speed)
                     return self.json({"lease": lease, "end": end, "speed": speed, "state": "reserved"}, headers=NO_CACHE)
             lease = body["lease"]

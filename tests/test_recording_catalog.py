@@ -26,6 +26,22 @@ def test_day_bounds_include_dst(component):
         assert end - start == hours * 3600
 
 
+@pytest.mark.parametrize('ranges,start,speed,expected', [
+    ([(100, 110), (110, 130)], 110, 1, 105),
+    ([(100, 109), (110, 130)], 110, 1, 110),
+    ([(100, 108), (107, 112), (112, 130)], 112, 1, 107),
+    ([(100, 101), (101, 102), (102, 103), (103, 104), (104, 120)], 104, 1, 100),
+    ([(100, 110), (110, 130)], 110, 4, 102),
+    ([(100, 110), (110, 130)], 120, 1, 115),
+    ([(100, 109), (110, 130)], 113, 1, 110),
+])
+def test_keyframe_leadin_uses_only_continuous_coverage(component, ranges, start, speed, expected):
+    segments = [{'start': a, 'end': b, 'event': i} for i, (a, b) in enumerate(ranges)]
+    before = [dict(s) for s in segments]
+    assert component('recording_catalog').playback_earliest_start(list(reversed(segments)), start, speed) == expected
+    assert segments == before
+
+
 def test_parser_preserves_unknown_events_and_overlaps(component):
     mod = component("recording_catalog")
     rows = [{"search_video_results_0": {"startTime": "100", "endTime": "110", "vedio_type": "26"}},

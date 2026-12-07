@@ -33,6 +33,27 @@ def test_no_timestamp_is_bounded_and_rejected(component):
         mod.TimestampGuard(100, 110).feed(packet() * 6000)
 
 
+def test_adjacent_camera_keyframe_is_accepted_but_gap_and_unrelated_clip_are_rejected(component, caplog):
+    mod = component('recording_stream')
+    catalog = component('recording_catalog')
+    segments = [{'start': 1796619672, 'end': 1796619694}, {'start': 1796619694, 'end': 1796619712}]
+    earliest = catalog.playback_earliest_start(segments, 1796619694)
+    guard = mod.TimestampGuard(1796619694, 1796619712, earliest_start=earliest)
+    guard.feed(packet(1796619692))
+    assert guard.actual_start == 1796619692
+    for stamp in (1796619688, 1796619712):
+        with pytest.raises(mod.RecordingError, match='recording_time_mismatch'):
+            mod.TimestampGuard(1796619694, 1796619712, earliest_start=earliest).feed(packet(stamp))
+    assert 'requested=1796619694 returned=1796619688 earliest=1796619689' in caplog.text
+    segments[0]['end'] -= 1  # Real gap must not allow lead-in from another event.
+    earliest = catalog.playback_earliest_start(segments, 1796619694)
+    with pytest.raises(mod.RecordingError, match='recording_time_mismatch'):
+        mod.TimestampGuard(1796619694, 1796619712, earliest_start=earliest).feed(packet(1796619692))
+    with pytest.raises(mod.RecordingError, match='recording_time_mismatch'):
+        guard.feed(packet(1796619691))
+    assert 'previous=1796619692 returned=1796619691' in caplog.text
+
+
 def test_fast_seek_accepts_bounded_preroll_inside_the_selected_recording(component):
     mod = component('recording_stream')
     guard = mod.TimestampGuard(109, 130, earliest_start=104, speed=4)

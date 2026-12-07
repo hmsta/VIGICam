@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import secrets
 from urllib.parse import quote
 
@@ -18,6 +19,7 @@ from .recording_catalog import RecordingError
 BOUNDARY = b"----device-stream-boundary--\r\n"
 MAX_PART = 512 * 1024
 PLAYBACK_SPEEDS = (1, 2, 4)
+_LOGGER = logging.getLogger(__name__)
 
 
 def repair_fast_timestamp(packet: bytes) -> bytes:
@@ -133,14 +135,22 @@ class TimestampGuard:
                 if self.actual_start is None:
                     self.observed_start = stamp
                     # Seek may return a previous keyframe, but never precede
-                    # the server-validated segment. Allow five recording seconds
+                    # the server-validated continuous coverage. Allow five recording seconds
                     # for sparse keyframes, or eight seconds at native 4x.
                     if not self.earliest_start <= stamp < min(self.start + 2, self.end):
+                        _LOGGER.warning(
+                            "Recording start timestamp mismatch: requested=%s returned=%s earliest=%s end=%s speed=%s",
+                            self.start, stamp, self.earliest_start, self.end, self.speed,
+                        )
                         raise RecordingError("recording_time_mismatch")
                     self.actual_start = stamp
                     output.extend(self.pending)
                     self.pending.clear()
                 if self.last is not None and stamp < self.last:
+                    _LOGGER.warning(
+                        "Recording timestamp moved backwards: requested=%s previous=%s returned=%s end=%s speed=%s",
+                        self.start, self.last, stamp, self.end, self.speed,
+                    )
                     raise RecordingError("recording_time_mismatch")
                 self.last = stamp
                 if stamp >= self.end:
