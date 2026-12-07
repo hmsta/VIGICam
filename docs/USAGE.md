@@ -458,10 +458,8 @@ enabled via its settings gear icon.
 
 ## Sensors & Diagnostics
 
-> **SD card vs NVR:** All SD card sensors (and the additional OpenAPI SD sensors below)
-> only appear when the integration detects an SD card installed in the camera at startup.
-> If your camera stores recordings on an NVR or NAS instead of a local SD card, these
-> entities will not be created.
+> **SD card vs NVR:** These sensors describe the camera's local SD card, not recordings
+> on an NVR or NAS. Recording Duration Today is unavailable without a detected SD card.
 
 ### SD Card Used %
 
@@ -491,6 +489,23 @@ automation:
         title: "SD Card Full"
         message: "Front Gate SD card is full — enable loop recording or swap the card"
 ```
+
+### Recording Duration Today
+
+Total recorded time for today, in **minutes**, calculated from the SD recording index.
+Overlapping recordings count once. Uses Home Assistant's timezone and switches to the
+new day at midnight. Useful for a numeric-state alert when daily recording time exceeds
+your chosen threshold.
+
+Updates every **15 minutes** while the sensor is enabled, including when the viewer is
+closed. Only recording metadata is requested; it does not open a video stream or fetch
+thumbnails. Reuses the viewer's catalogue and camera client, and does not require OpenAPI
+or the Recordings viewer option to be enabled.
+
+A failed query or unavailable SD card makes the sensor unavailable rather than reporting
+zero. At midnight, yesterday's value is cleared while the new day's index loads. The
+`recording_date` and `timezone` attributes identify the period. Deleted or overwritten
+recordings no longer count toward the total.
 
 ### SD Card Recording Duration *(requires [OpenAPI](#openapi--unlocking-additional-sensors))*
 

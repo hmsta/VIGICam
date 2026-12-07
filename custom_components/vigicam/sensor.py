@@ -250,7 +250,7 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][entry.entry_id]
     has_openapi = data.get("has_openapi", False)
 
-    entities: list[VIGISensor] = [
+    entities: list[SensorEntity] = [
         VIGISensor(data["coordinator"], data, desc)
         for desc in SENSORS
     ]
@@ -264,6 +264,13 @@ async def async_setup_entry(
         entities.extend(
             VIGISensor(data["coordinator"], data, desc) for desc in OPENAPI_DEVICE_SENSORS
         )
+
+    from .recording_duration import RecordingDurationCoordinator, RecordingDurationTodaySensor
+    from .recording_http import DATA_KEY as RECORDINGS_KEY
+
+    manager = hass.data[RECORDINGS_KEY].managers[entry.entry_id]
+    duration_coordinator = RecordingDurationCoordinator(hass, entry, data["coordinator"], manager.catalog)
+    entities.append(RecordingDurationTodaySensor(duration_coordinator, data))
 
     async_add_entities(entities)
 

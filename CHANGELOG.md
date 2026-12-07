@@ -12,6 +12,8 @@ Versions follow [Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH.
 
 ## [Unreleased]
 
+- Add Recording Duration Today: recorded minutes per camera, refreshed every 15 minutes from SD metadata without opening a video stream.
+
 ## [0.8.4] - 2026-12-07
 
 - Fix recordings freezing or skipping ahead during buffer cleanup when camera keyframes are widely spaced.
