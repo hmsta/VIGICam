@@ -36,7 +36,7 @@ function decoder() {
   if (!decoderPromise) decoderPromise = new Promise((resolve, reject) => {
     if (window.mpegts) return resolve(window.mpegts);
     const script = document.createElement("script");
-    script.src = new URL("./vendor/mpegts-1.8.0.js", import.meta.url).href;
+    script.src = new URL("./vendor/mpegts-1.8.0.js?v=0.8.4", import.meta.url).href;
     script.onload = () => resolve(window.mpegts);
     script.onerror = () => { decoderPromise = undefined; reject(new Error("Video player could not load")); };
     document.head.append(script);
@@ -643,6 +643,9 @@ export class VigiRecordingsBase extends HTMLElement {
           url: new URL(`/api/vigicam/recordings/${id}/stream`, location.origin).href}, {
           enableWorker: false, enableStashBuffer: false, lazyLoad: false, autoCleanupSourceBuffer: true,
           autoCleanupMaxBackwardDuration: 20, autoCleanupMinBackwardDuration: 5,
+          // Time-only eviction can remove through the next keyframe, including
+          // frames still being played when the camera uses a long GOP.
+          vigiKeyframeSafeCleanup: true,
           // Flush the last sparse PES/frame at EOF and hold it to the indexed
           // clip end. The bundled opt-in patch leaves normal playback alone.
           ...(speed > 1 ? {vigiClipDuration: () => (response.end - (item?.actual ?? target)) / speed} : {}),

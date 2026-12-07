@@ -12,6 +12,10 @@ Versions follow [Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH.
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-07
+
+- Fix recordings freezing or skipping ahead during buffer cleanup when camera keyframes are widely spaced.
+
 ## [0.8.3] - 2026-12-07
 
 - Fix playback failures at adjacent event boundaries by allowing a bounded keyframe lead-in within continuous recorded footage.
