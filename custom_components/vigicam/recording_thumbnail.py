@@ -55,8 +55,9 @@ class NativeThumbnailConnection:
             writer.transport.abort()
 
     async def _connect(self, authorization=""):
-        context = ssl.create_default_context()
-        # The existing camera API also uses its local self-signed certificate.
+        # Local camera certificates are already unverified here. Avoid loading the
+        # unused system trust store, which blocks Home Assistant's event loop.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         self.reader, self.writer = await asyncio.open_connection(

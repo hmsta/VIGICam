@@ -1,8 +1,36 @@
 """Thumbnail pipeline tests use synthetic frames/API only."""
 import asyncio
+import ssl
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 import pytest
+
+
+@pytest.mark.asyncio
+async def test_thumbnail_connect_does_not_load_system_certificates(component, monkeypatch):
+    mod = component("recording_thumbnail")
+    blocked = MagicMock(side_effect=AssertionError("Blocking certificate-store access"))
+    monkeypatch.setattr(ssl.SSLContext, "load_default_certs", blocked)
+    monkeypatch.setattr(ssl.SSLContext, "set_default_verify_paths", blocked)
+    reader = SimpleNamespace(readuntil=AsyncMock(return_value=b"HTTP/1.1 200 OK\r\n\r\n"))
+    writer = SimpleNamespace(write=MagicMock(), drain=AsyncMock(),
+                             transport=SimpleNamespace(abort=MagicMock()))
+    connect = AsyncMock(return_value=(reader, writer))
+    monkeypatch.setattr(mod.asyncio, "open_connection", connect)
+    connection = mod.NativeThumbnailConnection(SimpleNamespace(_ip="camera"))
+    try:
+        await connection._connect()
+        await connection._connect("Digest test")
+        blocked.assert_not_called()
+        for call in connect.await_args_list:
+            assert call.args == ("camera", 8443)
+            context = call.kwargs["ssl"]
+            assert context.protocol == ssl.PROTOCOL_TLS_CLIENT
+            assert not context.check_hostname
+            assert context.verify_mode == ssl.CERT_NONE
+        assert b"Authorization: Digest test\r\n" in writer.write.call_args.args[0]
+    finally:
+        await connection.close()
 
 
 @pytest.mark.asyncio

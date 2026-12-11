@@ -12,6 +12,9 @@ Versions follow [Semantic Versioning](https://semver.org/): MAJOR.MINOR.PATCH.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-11
+
+- Fix blocking system-certificate loading when connecting for recording thumbnails.
 - Add Recording Duration Today: recorded minutes per camera, refreshed every 15 minutes from SD metadata without opening a video stream.
 
 ## [0.8.4] - 2026-12-07
